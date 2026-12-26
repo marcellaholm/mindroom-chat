@@ -1979,6 +1979,7 @@
     },
     "matrixAccount": {
       "title": "मेरा Matrix खाता जोड़ें",
+      "accountTitle": "Matrix खाता",
       "description": "आपके कहने पर Matrix टूल वाले एजेंट आपकी ओर से संदेश पढ़ और भेज सकते हैं।",
       "unavailable": "इस सर्वर पर Matrix में साइन इन करना उपलब्ध नहीं है।",
       "checkFailed": "आपका Matrix कनेक्शन जाँचा नहीं जा सका।",

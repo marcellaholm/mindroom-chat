@@ -2009,6 +2009,7 @@
     },
     "matrixAccount": {
       "title": "Conectar mi cuenta de Matrix",
+      "accountTitle": "Cuenta de Matrix",
       "description": "Los agentes con la herramienta de Matrix pueden leer y enviar mensajes en tu nombre cuando se lo pidas.",
       "unavailable": "No se puede iniciar sesión en Matrix en este servidor.",
       "checkFailed": "No se pudo comprobar tu conexión con Matrix.",

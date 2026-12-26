@@ -1979,6 +1979,7 @@
     },
     "matrixAccount": {
       "title": "Mijn Matrix-account koppelen",
+      "accountTitle": "Matrix-account",
       "description": "Agenten met de Matrix-tool kunnen namens je berichten lezen en versturen als je ze daarom vraagt.",
       "unavailable": "Aanmelden bij Matrix is niet beschikbaar op deze server.",
       "checkFailed": "Je Matrix-verbinding kon niet worden gecontroleerd.",

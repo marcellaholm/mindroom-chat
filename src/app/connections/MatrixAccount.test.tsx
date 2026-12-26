@@ -1,14 +1,12 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import {
-  ConnectionsWorkspace,
-  type ConnectionsWorkspaceProps,
-  type MatrixAccountStatus,
-} from '@mindroom/connections-ui';
+import { ConnectionsWorkspace, type ConnectionsWorkspaceProps } from '@mindroom/connections-ui';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { MatrixAccountStatus } from './__fixtures__/matrixAccountStatus';
 
 const path = '/api/connections/matrix-account';
 const title = 'Connect my Matrix account';
+const accountTitle = 'Matrix account';
 const subject = '@reed:sparrow.example';
 const disconnected: MatrixAccountStatus = {
   available: true,
@@ -79,8 +77,8 @@ function workspace(
 
 const show = (server: ReturnType<typeof fakeServer>) =>
   act(async () => render(workspace(server.request)));
-const card = () => within(screen.getByRole('group', { name: title }));
-const button = (name: string) => card().getByRole('button', { name });
+const card = (name = title) => within(screen.getByRole('group', { name }));
+const button = (name: string, heading = title) => card(heading).getByRole('button', { name });
 const click = (element: HTMLElement) => act(async () => fireEvent.click(element));
 const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
@@ -127,11 +125,11 @@ it('connects, copies the pending code, polls until connected, then confirms disc
   expect(button('Cancel')).toBeTruthy();
   server.report(connected);
   await advance(2500);
-  expect(card().getByRole('status').textContent).toBe(subject);
+  expect(card(accountTitle).getByRole('status').textContent).toBe(subject);
   await advance(5000);
   expect(server.calls.map(({ method }) => method)).toEqual(['GET', 'POST', 'GET', 'GET']);
 
-  await click(button('Disconnect'));
+  await click(button('Disconnect', accountTitle));
   const dialog = within(screen.getByRole('dialog', { name: 'Disconnect your Matrix account?' }));
   expect(server.calls).toHaveLength(4);
   await click(dialog.getByRole('button', { name: 'Disconnect' }));
@@ -142,9 +140,9 @@ it('connects, copies the pending code, polls until connected, then confirms disc
 it('can reconnect an expired sign-in and cancel it before the next poll', async () => {
   const server = fakeServer(reconnect);
   await show(server);
-  expect(card().getByText('Your Matrix sign-in expired.')).toBeTruthy();
-  expect(button('Disconnect')).toBeTruthy();
-  await click(button('Reconnect'));
+  expect(card(accountTitle).getByText('Your Matrix sign-in expired.')).toBeTruthy();
+  expect(button('Disconnect', accountTitle)).toBeTruthy();
+  await click(button('Reconnect', accountTitle));
   await click(button('Cancel'));
   await advance(5000);
   expect(button('Connect')).toBeTruthy();

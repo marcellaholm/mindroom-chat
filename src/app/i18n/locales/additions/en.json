@@ -1979,6 +1979,7 @@
     },
     "matrixAccount": {
       "title": "Connect my Matrix account",
+      "accountTitle": "Matrix account",
       "description": "Agents with the Matrix tool can read and send messages as you when you ask them.",
       "unavailable": "Matrix sign-in is not available on this server.",
       "checkFailed": "Could not check your Matrix connection.",

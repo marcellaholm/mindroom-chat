@@ -1979,6 +1979,7 @@
     },
     "matrixAccount": {
       "title": "Mein Matrix-Konto verbinden",
+      "accountTitle": "Matrix-Konto",
       "description": "Agenten mit dem Matrix-Tool können in deinem Namen Nachrichten lesen und senden, wenn du sie darum bittest.",
       "unavailable": "Die Matrix-Anmeldung ist auf diesem Server nicht verfügbar.",
       "checkFailed": "Deine Matrix-Verbindung konnte nicht überprüft werden.",

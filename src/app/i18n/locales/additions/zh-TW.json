@@ -1949,6 +1949,7 @@
     },
     "matrixAccount": {
       "title": "連結我的 Matrix 帳號",
+      "accountTitle": "Matrix 帳號",
       "description": "當你提出請求時，具備 Matrix 工具的助理可以代你讀取和傳送訊息。",
       "unavailable": "此伺服器不支援登入 Matrix。",
       "checkFailed": "無法檢查你的 Matrix 連線。",

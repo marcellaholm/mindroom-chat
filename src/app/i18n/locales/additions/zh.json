@@ -1949,6 +1949,7 @@
     },
     "matrixAccount": {
       "title": "关联我的 Matrix 账号",
+      "accountTitle": "Matrix 账号",
       "description": "当你提出请求时，拥有 Matrix 工具的智能体可以代你阅读和发送消息。",
       "unavailable": "此服务器不支持登录 Matrix。",
       "checkFailed": "无法检查你的 Matrix 连接。",

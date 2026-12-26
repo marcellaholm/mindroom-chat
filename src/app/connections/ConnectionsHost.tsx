@@ -311,6 +311,7 @@ function ScopedConnections({ transport, ...props }: ScopedProps) {
           locale,
           text: {
             title: t('mindroomUi.matrixAccount.title'),
+            accountTitle: t('mindroomUi.matrixAccount.accountTitle'),
             description: t('mindroomUi.matrixAccount.description'),
             unavailable: t('mindroomUi.matrixAccount.unavailable'),
             checkFailed: t('mindroomUi.matrixAccount.checkFailed'),

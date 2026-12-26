@@ -1949,6 +1949,7 @@
     },
     "matrixAccount": {
       "title": "自分の Matrix アカウントを接続",
+      "accountTitle": "Matrix アカウント",
       "description": "Matrix ツールを持つエージェントは、あなたが頼んだときに、あなたに代わってメッセージを読んだり送信したりできます。",
       "unavailable": "このサーバーでは Matrix にサインインできません。",
       "checkFailed": "Matrix の接続を確認できませんでした。",

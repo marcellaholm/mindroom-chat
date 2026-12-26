@@ -114,3 +114,14 @@ test('shows pending Matrix sign-in in narrow dark RTL without horizontal overflo
   await account.getByRole('button', { name: 'Cancel' }).click();
   await expect(account.getByRole('button', { name: 'Connect', exact: true })).toBeVisible();
 });
+
+test('uses the Matrix account heading for connected and expired sign-ins', async ({ page }) => {
+  const account = page.getByRole('group', { name: 'Matrix account', exact: true });
+  await page.goto('/e2e/fixtures/connections-workspace.html?matrix=connected');
+  await expect(account.getByText('@river:willow.example', { exact: true })).toBeVisible();
+  await expect(account.getByRole('button', { name: 'Disconnect', exact: true })).toBeVisible();
+
+  await page.goto('/e2e/fixtures/connections-workspace.html?matrix=reconnect');
+  await expect(account.getByText('Your Matrix sign-in expired.')).toBeVisible();
+  await expect(account.getByRole('button', { name: 'Reconnect', exact: true })).toBeVisible();
+});

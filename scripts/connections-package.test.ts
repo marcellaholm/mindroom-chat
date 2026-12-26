@@ -38,7 +38,7 @@ it('pins exactly one vendored Connections archive to the lockfile', () => {
     packages: Record<string, { version: string; integrity: string; resolved: string }>;
   } = JSON.parse(readFileSync(new URL('package-lock.json', root), 'utf8'));
   const pin = lock.packages['node_modules/@mindroom/connections-ui'];
-  if (!pin || !/^0\.0\.0-g[a-f0-9]{40}(?:-matrix-account\.1)?$/.test(pin.version)) {
+  if (!pin || !/^0\.0\.0-g[a-f0-9]{40}$/.test(pin.version)) {
     throw new Error('A full MindRoom source revision is required');
   }
   const filename = `mindroom-connections-ui-${pin.version}.tgz`;

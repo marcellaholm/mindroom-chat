@@ -2099,6 +2099,7 @@
     },
     "matrixAccount": {
       "title": "ربط حساب Matrix الخاص بي",
+      "accountTitle": "حساب Matrix",
       "description": "يمكن للوكلاء الذين لديهم أداة Matrix قراءة الرسائل وإرسالها باسمك عندما تطلب منهم ذلك.",
       "unavailable": "تسجيل الدخول إلى Matrix غير متاح على هذا الخادم.",
       "checkFailed": "تعذّر التحقق من اتصالك بـ Matrix.",
