@@ -80,7 +80,7 @@ function workspace(
 const show = (server: ReturnType<typeof fakeServer>) =>
   act(async () => render(workspace(server.request)));
 const card = () => within(screen.getByRole('group', { name: title }));
-const button = (name: string) => card().getByRole('button', { name, exact: true });
+const button = (name: string) => card().getByRole('button', { name });
 const click = (element: HTMLElement) => act(async () => fireEvent.click(element));
 const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
