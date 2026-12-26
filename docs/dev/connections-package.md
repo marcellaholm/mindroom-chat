@@ -10,6 +10,16 @@ The workspace adds `.mr-connections-root` itself and keeps overlays there, outsi
 Give its host available block space and inherit `data-theme="dark"` or `data-theme="light"` and the optional `--mindroom-connections-{background,card,foreground,muted,border,surface,accent,accent-foreground,scrim}` CSS colors.
 Do not add another scoping class or a transformed or clipped fixed-position containing block around the workspace.
 
+## Chat Matrix account overlay
+
+The Codex device-code UI and request helpers live in the shared Connections package, not in Chat's source tree.
+Until the Matrix account UI lands in that source, Chat carries `vendor/connections/matrix-account.patch` against the pinned revision.
+The archive version records both the base SHA and the `-matrix-account.1` overlay revision.
+Apply the checked-in patch before packing this revision and remove it when updating to an upstream revision that contains the feature.
+
+The browser fixture at `/e2e/fixtures/connections-workspace.html` accepts `?matrix=disconnected`, `unavailable`, `pending`, `connected`, `reconnect` or `error`.
+Add `&dark` for dark mode or `&rtl` for right-to-left layout.
+
 ## Reproduce or update the pin
 
 In a Chat checkout, point `backend` to the MindRoom repository and set `sha` to the full commit used by the archive (or the new commit to pin).
@@ -18,10 +28,12 @@ The subshell uses `umask 022` so your shell's umask does not change the archived
 
 ```sh
 scratch=$(mktemp -d)
-name=mindroom-connections-ui-0.0.0-g$sha.tgz
+patch="$PWD/vendor/connections/matrix-account.patch"
+name=mindroom-connections-ui-0.0.0-g$sha-matrix-account.1.tgz
 (
   umask 022
   git -C "$backend" archive "$sha" LICENSE frontend | tar -xf - -C "$scratch" &&
+    git -C "$scratch" apply "$patch" &&
     cd "$scratch/frontend" && bun install --frozen-lockfile --ignore-scripts && \
     bun run test --run --maxWorkers=1 scripts/connections-package.test.mjs && bun run pack:connections "$sha" "$scratch"
 )
@@ -34,7 +46,9 @@ To reproduce the current pin, compare against the archive already in Chat:
 cmp "$scratch/$name" "vendor/connections/$name"
 ```
 
-To update the pin, skip `cmp`. After inspecting the new archive, copy it into Chat and update both manifests:
+To update the pin, skip `cmp`.
+If the overlay is no longer needed, skip applying the patch and remove the version suffix from `name`.
+After inspecting the new archive, copy it into Chat and update both manifests:
 
 ```sh
 cp "$scratch/$name" vendor/connections/

@@ -44,7 +44,9 @@ vi.mock('../matrix/hooks/useMatrixClient', () => {
   return { useMatrixClient: () => client };
 });
 vi.mock('../theme/useTheme', () => ({ useTheme: () => ({ kind: 'light' }) }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
+}));
 vi.mock('./useConnectionsHandoffServers', () => ({
   useConnectionsHandoffServers: (enabled = true) => ({
     urls: enabled ? [...origins, ...portalOnly] : [],
