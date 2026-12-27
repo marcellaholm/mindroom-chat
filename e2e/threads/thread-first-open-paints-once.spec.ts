@@ -54,6 +54,8 @@ type Frame = {
   longWhole: boolean | null;
   /** Whether the list shows the "Loading full response" line anywhere. */
   loadingLine: boolean;
+  /** Tops of the exact text ranges that are visible, relative to the scrollport. */
+  markerTops?: Partial<Record<string, number>>;
 };
 
 const send = (session: MatrixSession, roomId: string, content: Record<string, unknown>) =>
@@ -73,9 +75,14 @@ const inThread = (rootId: string) => ({
 });
 
 /** An agent's long reply as MindRoom sends one: a preview event and the whole content in a file. */
-const sendLongReply = async (agent: MatrixSession, roomId: string, rootId: string) => {
+const sendLongReply = async (
+  agent: MatrixSession,
+  roomId: string,
+  rootId: string,
+  { lineCount = 40, previewLength = 600 } = {}
+) => {
   const lines = Array.from(
-    { length: 40 },
+    { length: lineCount },
     (_, index) =>
       `- Check ${index + 1}: the deploy of service ${
         index + 1
@@ -103,8 +110,8 @@ const sendLongReply = async (agent: MatrixSession, roomId: string, rootId: strin
   );
   expect(response.ok).toBe(true);
   const { content_uri: url } = (await response.json()) as { content_uri: string };
-  const preview = `${body.slice(0, 600)}\n\n[Message continues in attached file]`;
-  return send(agent, roomId, {
+  const preview = `${body.slice(0, previewLength)}\n\n[Message continues in attached file]`;
+  const id = await send(agent, roomId, {
     msgtype: 'm.file',
     body: preview,
     filename: 'message-content.json',
@@ -119,6 +126,7 @@ const sendLongReply = async (agent: MatrixSession, roomId: string, rootId: strin
     },
     'm.relates_to': inThread(rootId),
   });
+  return { id, url };
 };
 
 /**
@@ -161,8 +169,9 @@ const installFrameSampler = (keys: typeof KEYS) => {
     while (scroller && !/^(auto|scroll)$/.test(window.getComputedStyle(scroller).overflowY)) {
       scroller = scroller.parentElement;
     }
-    const { longId } = JSON.parse(window.localStorage.getItem(keys.ids) ?? '{}') as {
+    const { longId, markers } = JSON.parse(window.localStorage.getItem(keys.ids) ?? '{}') as {
       longId?: string;
+      markers?: Record<string, { id: string; text: string }>;
     };
     if (scroller && inner && window.getComputedStyle(inner).visibility !== 'hidden') {
       const box = scroller.getBoundingClientRect();
@@ -174,6 +183,31 @@ const installFrameSampler = (keys: typeof KEYS) => {
         const rowBox = row.getBoundingClientRect();
         return rowBox.bottom > box.top + 1 && rowBox.top < bottom - 1;
       });
+      const markerTops: Frame['markerTops'] = markers ? {} : undefined;
+      if (markers && markerTops) {
+        for (const [name, { id, text }] of Object.entries(markers)) {
+          const row = inView.find((candidate) => candidate.dataset.messageId === id);
+          if (!row?.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+          const walk = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+          for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+            const offset = node.textContent?.indexOf(text) ?? -1;
+            if (
+              offset < 0 ||
+              window.getComputedStyle(node.parentElement!).visibility !== 'visible'
+            ) {
+              continue;
+            }
+            const range = document.createRange();
+            range.setStart(node, offset);
+            range.setEnd(node, offset + text.length);
+            const rect = range.getBoundingClientRect();
+            if (rect.height > 0 && rect.top >= box.top && rect.bottom <= bottom) {
+              markerTops[name] = Math.round(rect.top - box.top);
+              break;
+            }
+          }
+        }
+      }
       win.firstOpenFrames.push({
         t: Math.round(performance.now() - start),
         ids: rows.map((row) => row.dataset.messageId ?? ''),
@@ -181,6 +215,7 @@ const installFrameSampler = (keys: typeof KEYS) => {
         tops: inView.map((row) => Math.round(row.getBoundingClientRect().top - box.top)),
         longWhole: longRow ? !!longRow.textContent?.includes(keys.marker) : null,
         loadingLine: !!scroller.textContent?.includes('Loading full response'),
+        markerTops,
       });
     }
     if (sampling && performance.now() - start < keys.sampleMs) {
@@ -200,6 +235,19 @@ const installFrameSampler = (keys: typeof KEYS) => {
     sampling = true;
     afterPaint();
   };
+};
+
+const revealOlderThreadCard = async (page: Page, roomName: string, rootId: string) => {
+  await page.getByRole('link', { name: roomName }).first().click();
+  const view = page.locator(COMPACT_VIEW);
+  // Backfill can move the older thread into the trailing compact block.
+  await expectCompactCardCount(view, ROOM_MESSAGES_AFTER + 1, { timeout: 60_000 });
+  await view.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  const card = page.locator(`[data-thread-root-id="${rootId}"]`);
+  await expect(card).toBeVisible({ timeout: 60_000 });
+  return card;
 };
 
 /** Saves what Chromium paints from now until `stop` is called, one JPEG per frame. */
@@ -246,7 +294,7 @@ const checkFirstOpen = async (page: Page, afterSpeculation: boolean) => {
       'm.relates_to': inThread(rootId),
     });
   }
-  const longId = await sendLongReply(agent, roomId, rootId);
+  const { id: longId } = await sendLongReply(agent, roomId, rootId);
   // A person sends the newest reply, so the long reply ends the agent's turn: a finished turn
   // folds the messages before its last one (threadTurnFolds.ts), and a folded row is not painted.
   const newestId = await send(colleague, roomId, {
@@ -274,19 +322,7 @@ const checkFirstOpen = async (page: Page, afterSpeculation: boolean) => {
     viewMode: 'compact',
     filterState: createDefaultThreadFilterState(),
   });
-  const card = page.locator(`[data-thread-root-id="${rootId}"]`);
-  const showCard = async () => {
-    await page.getByRole('link', { name: roomName }).first().click();
-    const view = page.locator(COMPACT_VIEW);
-    // Backfill can move this older thread into the trailing compact block. Scroll there once
-    // backfill has landed so the card mounts and stays attached before clicking.
-    await expectCompactCardCount(view, ROOM_MESSAGES_AFTER + 1, { timeout: 60_000 });
-    await view.evaluate((element) => {
-      element.scrollTop = element.scrollHeight;
-    });
-    await expect(card).toBeVisible({ timeout: 60_000 });
-  };
-  const [speculativePage] = await Promise.all([
+  const [speculativePage, card] = await Promise.all([
     afterSpeculation
       ? page.waitForResponse(
           (response) => {
@@ -301,7 +337,7 @@ const checkFirstOpen = async (page: Page, afterSpeculation: boolean) => {
           { timeout: 60_000 }
         )
       : undefined,
-    showCard(),
+    revealOlderThreadCard(page, roomName, rootId),
   ]);
   if (speculativePage) {
     const { chunk } = (await speculativePage.json()) as { chunk: unknown[] };
@@ -390,4 +426,167 @@ test('a thread opened after its card loads also paints once, its long reply whol
   page,
 }) => {
   await checkFirstOpen(page, true);
+});
+
+test('a visible long reply before a folded turn keeps its text in place on cold open', async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const run = Date.now().toString(36);
+  const reader = await registerDisposableUser(`tfo_fold_reader_${run}`, PASSWORD);
+  const colleague = await registerDisposableUser(`tfo_fold_colleague_${run}`, PASSWORD);
+  const agent = await registerAgentAccount(HOMESERVER, 'helper');
+  const roomName = `Ribbon workshop ${run}`;
+  const roomId = await createRoom(HOMESERVER, reader.accessToken, {
+    name: roomName,
+    invite: [colleague.userId, agent.userId],
+  });
+  await joinRoom(HOMESERVER, colleague.accessToken, roomId);
+  await joinRoom(HOMESERVER, agent.accessToken, roomId);
+  // Make the thread tall enough to bottom-pin even while the long reply is a short preview.
+  const rootId = await send(reader, roomId, {
+    msgtype: 'm.text',
+    body: Array.from({ length: 32 }, (_, index) => `Ribbon sample ${index + 1} is ready.`).join(
+      '\n\n'
+    ),
+  });
+  const reply = (session: MatrixSession, body: string) =>
+    send(session, roomId, { msgtype: 'm.text', body, 'm.relates_to': inThread(rootId) });
+  const before = 'Place the blue ribbon on the left.';
+  const beforeId = await reply(colleague, before);
+  const { id: longId, url } = await sendLongReply(agent, roomId, rootId, {
+    lineCount: 9,
+    previewLength: 50,
+  });
+  const after = 'Now lay out the green ribbon.';
+  const afterId = await reply(colleague, after);
+  // The raw tail excludes the long reply, but the person below closes this turn and folds it.
+  const steps: string[] = [];
+  for (let index = 1; index <= 11; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    steps.push(await reply(agent, `Green ribbon check ${index} passed.`));
+  }
+  const newestId = await reply(colleague, 'The ribbon samples are ready to pack.');
+  for (let index = 1; index <= ROOM_MESSAGES_AFTER; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await send(colleague, roomId, { msgtype: 'm.text', body: `Workshop note ${index}` });
+  }
+  // Land at the latest reply rather than the first unread one.
+  await matrixFetch(
+    HOMESERVER,
+    `/rooms/${encodeURIComponent(roomId)}/receipt/m.read/${encodeURIComponent(newestId)}`,
+    { method: 'POST', accessToken: reader.accessToken, body: JSON.stringify({ thread_id: rootId }) }
+  );
+
+  const mediaPath = `/media/download/${url.slice('mxc://'.length)}`;
+  const isSidecar = (requestUrl: string) =>
+    decodeURIComponent(new URL(requestUrl).pathname).endsWith(mediaPath);
+  let downloads = 0;
+  await page.route((requestUrl) => isSidecar(requestUrl.href), async (route) => {
+    downloads += 1;
+    const response = await route.fetch();
+    // Let at least one real frame paint if first open does not wait for this sidecar.
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    await route.fulfill({ response });
+  });
+  await page.addInitScript(installFrameSampler, KEYS);
+  await loginWithPassword(page, { homeserver: HOMESERVER, ...reader });
+  await page.evaluate(({ key, value }) => window.localStorage.setItem(key, value), {
+    key: KEYS.ids,
+    value: JSON.stringify({
+      longId,
+      markers: {
+        before: { id: beforeId, text: before },
+        summary: { id: longId, text: 'Release summary' },
+        after: { id: afterId, text: after },
+      },
+    }),
+  });
+  await seedRoomOverviewState({
+    page,
+    roomId,
+    userId: reader.userId,
+    viewMode: 'compact',
+    filterState: createDefaultThreadFilterState(),
+  });
+  const card = await revealOlderThreadCard(page, roomName, rootId);
+  expect(downloads, 'no sidecar fetch before opening the thread').toBe(0);
+  const longRow = page.locator(`[data-message-id="${longId}"]`);
+  const startSampling = () =>
+    page.evaluate(() =>
+      (window as unknown as { startFirstOpenFrames: () => void }).startFirstOpenFrames()
+    );
+  const readSamples = () =>
+    page.evaluate(() => {
+      const win = window as unknown as {
+        firstOpenFrames: Frame[];
+        firstOpenLoads: { replies?: number; sidecar?: number };
+      };
+      return { frames: win.firstOpenFrames, loads: win.firstOpenLoads };
+    });
+
+  await startSampling();
+  const [sidecar] = await Promise.all([
+    page.waitForResponse((response) => isSidecar(response.url()), { timeout: 30_000 }),
+    card.click(),
+  ]);
+  expect(sidecar.ok(), 'the actual media response succeeds').toBe(true);
+  await expect(longRow).toContainText(SIDECAR_ONLY);
+  await page.waitForTimeout(SAMPLE_MS);
+  const cold = await readSamples();
+
+  await page.getByRole('button', { name: /\bback\b/i }).click();
+  await expect(card).toBeVisible();
+  await startSampling();
+  await card.click();
+  await expect(longRow).toContainText(SIDECAR_ONLY);
+  await page.waitForTimeout(SAMPLE_MS);
+  const warm = await readSamples();
+  writeFileSync(test.info().outputPath('folded-turn-frames.json'), JSON.stringify({ cold, warm }));
+
+  const collapsed = steps.slice(0, -1);
+  const turnIsFolded = ({ ids }: Frame) =>
+    [afterId, steps.at(-1)!, newestId].every((id) => ids.includes(id)) &&
+    collapsed.every((id) => !ids.includes(id));
+  const settled = cold.frames.at(-1);
+  expect(settled?.longWhole, 'the sidecar was rendered in a painted frame').toBe(true);
+  expect(turnIsFolded(settled!), 'earlier agent rows fold between mounted rows').toBe(true);
+  expect(cold.loads.replies, 'the replies were fetched on cold open').toBeGreaterThan(0);
+  expect(cold.loads.sidecar, 'the full content arrived on cold open').toBeGreaterThan(0);
+
+  const names = ['before', 'summary', 'after'];
+  const framesWithMarkers = (frames: Frame[]) =>
+    frames.filter(
+      (frame) => turnIsFolded(frame) && names.every((name) => frame.markerTops?.[name] !== undefined)
+    );
+  const warmVisible = framesWithMarkers(warm.frames);
+  expect(
+    warmVisible.length,
+    'the same text is visible across frames after Back and reopen'
+  ).toBeGreaterThan(1);
+  expect(
+    warmVisible.every((frame) => frame.longWhole),
+    'warm frames already show the full reply'
+  ).toBe(true);
+  const markerMovement = (from: Frame, to: Frame) =>
+    names.map((name) => Math.abs(to.markerTops![name]! - from.markerTops![name]!));
+  expect(
+    Math.max(...warmVisible.flatMap((frame) => markerMovement(warmVisible[0]!, frame))),
+    'the text is stable on reopen'
+  ).toBeLessThanOrEqual(1);
+
+  test.skip(
+    Math.max(cold.loads.replies!, cold.loads.sidecar!) >= FIRST_PAINT_CAP_MS,
+    `The cold data missed the ${FIRST_PAINT_CAP_MS} ms paint cap: ${JSON.stringify(cold.loads)}`
+  );
+  const coldVisible = framesWithMarkers(cold.frames);
+  const first = coldVisible[0];
+  const whole = coldVisible.find((frame) => frame.longWhole);
+  expect(first, 'a cold frame visibly paints all three exact text markers').toBeDefined();
+  expect(whole, 'all three markers remain visible with the full content').toBeDefined();
+  expect(
+    Math.max(...markerMovement(first!, whole!)),
+    `the same visible text must not jump when the sidecar settles (cold ${first!.t} to ${whole!.t} ms, ${JSON.stringify(first!.markerTops)} to ${JSON.stringify(whole!.markerTops)})`
+  ).toBeLessThanOrEqual(1);
+  expect(first!.longWhole, 'the first visible frame already shows the full reply').toBe(true);
 });
