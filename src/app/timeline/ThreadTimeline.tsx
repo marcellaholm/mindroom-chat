@@ -112,6 +112,7 @@ import { UnreadActions } from './roomTimelineUnread';
 import { useThreadJumpToUnread } from './threadJumpToUnread';
 import { getUnreadThreadOpeningRow } from './threadOpeningReply';
 import { useThreadOpeningReveal } from './useThreadOpeningReveal';
+import { useThreadOpeningLongText } from './useThreadOpeningLongText';
 import { useRoomActiveRuns } from '../matrix/hooks/useRoomActiveRuns';
 import { useThreadReplyAbove } from './useThreadReplyAbove';
 import { useViewScopedFlag, useViewScopedState } from './roomTimelineViewScope';
@@ -170,6 +171,7 @@ import type { RoomTimelineProps } from './RoomTimeline';
 let loadedCostModule: typeof import('../threads/loadFullThreadConversationCost') | undefined;
 
 const EMPTY_IDS: ReadonlySet<string> = new Set();
+const EMPTY_ROWS: MatrixEvent[] = [];
 export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { threadId: string }) {
   const {
     room,
@@ -1049,7 +1051,6 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
   });
   const atLiveEndRef = useLatestRef(timelineAtLiveEnd);
   useThreadReadingPlace(threadReadingMemory, scrollElement, restoring, atLiveEndRef);
-  const itemCount = threadEvents.length + threadLeadingOffset;
   const threadHiddenIds = useMemo(() => {
     const extra = [
       voiceTranscripts.hiddenEventIds,
@@ -1139,6 +1140,29 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
       hiddenCanvasIds.size ? new Set([...threadHiddenIds, ...hiddenCanvasIds]) : threadHiddenIds,
     [threadHiddenIds, hiddenCanvasIds]
   );
+
+  const isOpeningRowHidden = useCallback(
+    (event: MatrixEvent, id = event.getId() ?? '') =>
+      rowHiddenIds.has(id) ||
+      closedBreakKeys.has(id) ||
+      ignoredUsersSet.has(event.getSender() ?? '') ||
+      isHiddenBeforeTurnFolds(event) ||
+      isTurnQuietMarker(event),
+    [rowHiddenIds, closedBreakKeys, ignoredUsersSet, isHiddenBeforeTurnFolds, isTurnQuietMarker]
+  );
+  const preparingOpeningText = useThreadOpeningLongText({
+    visit,
+    opensAtLatest: opensAtLatest && !session.targets.getPending(),
+    hasClosedTurns: closedBreakKeys.size > 0,
+    deadline: session.snapshot.open.firstPaintDeadline,
+    mx,
+    rows: threadEvents,
+    timelineSetFor: timelineSetForRow,
+    isHidden: isOpeningRowHidden,
+    revision: rowDataRevision,
+  });
+  const openingRows = preparingOpeningText ? EMPTY_ROWS : threadEvents;
+  const itemCount = openingRows.length + (preparingOpeningText ? 0 : threadLeadingOffset);
 
   const canvasEnabled = canvasesEnabled(useOptionalClientConfig());
   const openCanvasId = useContext(ChatUiActionContext)?.openCanvasId;
@@ -1290,7 +1314,7 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
   });
   useTimelineRowMeasurementResets({
     virtualizer,
-    events: threadEvents,
+    events: openingRows,
     estimate: estimateSize,
     indexOffset: threadLeadingOffset,
     hiddenIds: rowHiddenIds,
@@ -1365,16 +1389,7 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
     () => !bottomFollow.isOpeningThread(visit),
     [bottomFollow, visit]
   );
-  const isOpeningRowHidden = useCallback(
-    (event: MatrixEvent, id = event.getId() ?? '') =>
-      rowHiddenIds.has(id) ||
-      closedBreakKeys.has(id) ||
-      ignoredUsersSet.has(event.getSender() ?? '') ||
-      isHiddenBeforeTurnFolds(event) ||
-      isTurnQuietMarker(event),
-    [rowHiddenIds, closedBreakKeys, ignoredUsersSet, isHiddenBeforeTurnFolds, isTurnQuietMarker]
-  );
-  const renderedRows = threadEvents.length;
+  const renderedRows = openingRows.length;
   useLayoutEffect(() => {
     if (renderedRows) renderTrace?.('render', null, { eventCount: renderedRows });
   }, [renderTrace, renderedRows]);
@@ -1382,7 +1397,7 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
   const hideOpeningThreadRows = useThreadOpeningReveal({
     viewKey,
     opensAtLatest: openingAtLatest,
-    rows: threadEvents,
+    rows: openingRows,
     indexOffset: threadLeadingOffset,
     scrollRef,
     readerTookOver,
@@ -1691,7 +1706,7 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
     threadOpening: {
       visit,
       trace: openingTrace,
-      hasRows: threadEvents.length > 0,
+      hasRows: openingRows.length > 0,
       scrollThreadToEnd,
       setAtBottom,
     },
@@ -1817,7 +1832,10 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
       contentTop={
         <ThreadLoadingLines
           loadError={session.snapshot.open.loadError}
-          loading={threadEvents.length === 0 && threadInitialRenderMode === 'loading'}
+          loading={
+            preparingOpeningText ||
+            (threadEvents.length === 0 && threadInitialRenderMode === 'loading')
+          }
         />
       }
       scroll={scroll}
@@ -1867,7 +1885,7 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
       tiles={{
         hiddenCanvasIds,
         threadId,
-        threadEvents,
+        threadEvents: openingRows,
         threadLoadOlderAt,
         continuesAfterMetadata,
         threadLoadOlderNode: showThreadLoadOlder ? (

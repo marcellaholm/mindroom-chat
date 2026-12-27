@@ -29,6 +29,8 @@ export type ThreadSessionSnapshot = Readonly<{
     settled: boolean;
     /** The first paint waits for the replies the open's first rows would leave out. */
     firstPaintHeld: boolean;
+    /** Absolute deadline shared with the viewport's folded-row check. */
+    firstPaintDeadline?: number;
     editResetEpoch: number;
     /** A verified permalink row, not evidence of loaded thread history. */
     detachedTarget?: MatrixEvent;

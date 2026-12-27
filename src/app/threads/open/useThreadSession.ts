@@ -45,6 +45,7 @@ import {
   createThreadFirstPaintGate,
   getTailLongTextSources,
   hasColdLongTextSource,
+  THREAD_FIRST_PAINT_CAP_MS,
   threadSeedHasGap,
   warmThreadContentCache,
 } from './threadOpenFirstPaint';
@@ -72,6 +73,7 @@ const initialState = {
 };
 
 type ThreadSessionState = typeof initialState & {
+  firstPaintDeadline?: number;
   cacheCoverage?: ThreadCacheCoverage;
   detachedTarget?: { route: ThreadRoute; event: MatrixEvent };
   /** Complete cache is independent of first-page initialization, but not a room sync gap or newer SDK state. */
@@ -424,6 +426,9 @@ export const useThreadSession = (route: ThreadRoute): ThreadSession => {
           { shouldScrollToLatestOnOpen },
           { threadKey: threadId }
         );
+        const firstPaintDeadline = shouldScrollToLatestOnOpen
+          ? Date.now() + THREAD_FIRST_PAINT_CAP_MS
+          : undefined;
         const reset = (firstPaintHeld = false, openInFlight = false) => {
           const epoch = ++editResetEpoch;
           pending = undefined;
@@ -432,6 +437,7 @@ export const useThreadSession = (route: ThreadRoute): ThreadSession => {
             openInFlight,
             editResetEpoch: epoch,
             firstPaintHeld,
+            firstPaintDeadline,
           }));
           render.reset(threadId);
         };
@@ -482,9 +488,10 @@ export const useThreadSession = (route: ThreadRoute): ThreadSession => {
             .getPendingInitialEvents()
             .filter((event) => !isSilentScheduledEvent(event, room));
           // The SDK shares relation aggregations between the room and thread timeline sets.
+          const timelineSet = readTimelineSet();
           return getTailLongTextSources(
             pending.length > 0 ? mergeThreadBackfillEvents(rows, pending) : rows,
-            readTimelineSet()
+            () => timelineSet
           );
         };
         const hasReplyGap = shouldScrollToLatestOnOpen && threadOpenSeedSession.hasGap();
@@ -495,6 +502,7 @@ export const useThreadSession = (route: ThreadRoute): ThreadSession => {
           held: hasReplyGap || hasColdInitialTail,
           mx,
           readTail,
+          deadline: firstPaintDeadline,
           onRelease: () => {
             if (!isCurrentThreadOpen()) return;
             publish((current) => ({ ...current, firstPaintHeld: false }));
@@ -953,6 +961,7 @@ export const useThreadSession = (route: ThreadRoute): ThreadSession => {
         sdkReady,
         settled: initialCacheHydrated && !openInFlight && (sdkReady || loadError),
         firstPaintHeld,
+        firstPaintDeadline: state.firstPaintDeadline,
         editResetEpoch,
         loadError,
         detachedTarget:

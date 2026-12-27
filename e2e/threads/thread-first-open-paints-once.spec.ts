@@ -34,9 +34,8 @@ const SAMPLE_MS = 4_000;
 const FIRST_PAINT_CAP_MS = 600;
 const REPLIES = 12;
 const ROOM_MESSAGES_AFTER = 25;
-const SIDECAR_HOLD_MS = 180;
+const SIDECAR_HOLD_MS = 220;
 const SUMMARY = 'Release summary';
-const PREVIEW_ONLY = 'Message continues in attached file';
 const SIDECAR_ONLY = 'This closing paragraph is only in the sidecar.';
 const KEYS = { ids: 'e2e-first-open-ids', marker: SIDECAR_ONLY, sampleMs: SAMPLE_MS };
 
@@ -64,18 +63,14 @@ type Frame = {
   longWhole: boolean | null;
   /** Whether the list shows the "Loading full response" line anywhere. */
   loadingLine: boolean;
-  fold?: {
-    closed: boolean;
-    gap: number;
-    /** Exact text that fits in the readable area, and row boxes relative to the scrollport. */
-    markerTops: Partial<Record<string, number>>;
-    rows: Record<string, { y: number; height: number }>;
-  };
+  fold?: { closed: boolean; textTops: (number | null)[] };
 };
+
+type SampleTarget = { longId: string; markers?: { id: string; text: string }[] };
 
 type SamplerWindow = {
   firstOpenFrames: Frame[];
-  firstOpenLoads: { replies?: number; sidecar?: number; sidecarStart?: number };
+  firstOpenLoads: { replies?: number; sidecar?: number };
   startFirstOpenFrames: (releaseSidecar?: boolean) => void;
   releaseFirstOpenSidecar?: () => Promise<void>;
 };
@@ -138,7 +133,7 @@ const sendLongReply = async (
   );
   expect(response.ok).toBe(true);
   const { content_uri: url } = (await response.json()) as { content_uri: string };
-  const preview = `${body.slice(0, previewLength)}\n\n[${PREVIEW_ONLY}]`;
+  const preview = `${body.slice(0, previewLength)}\n\n[Message continues in attached file]`;
   const id = await send(agent, roomId, {
     msgtype: 'm.file',
     body: preview,
@@ -175,16 +170,13 @@ const installFrameSampler = (
       const { name, startTime, responseEnd } = entry as PerformanceResourceTiming;
       const loads = win.firstOpenLoads;
       if (keys.mediaPath) {
-        if (!name.includes('/download/') || responseEnd < start) return;
-        const url = new URL(name);
+        // Prefetch can start before the click; what matters is when the body can reach the app.
         if (
-          url.origin === keys.mediaOrigin &&
-          decodeURIComponent(url.pathname).endsWith(keys.mediaPath) &&
-          loads.sidecar === undefined
+          responseEnd >= start &&
+          name.startsWith(`${keys.mediaOrigin}/`) &&
+          decodeURIComponent(new URL(name).pathname).endsWith(keys.mediaPath)
         ) {
-          // A prefetch may have started before the click; only its completion has to follow it.
-          loads.sidecar = responseEnd - start;
-          loads.sidecarStart = startTime - start;
+          loads.sidecar ??= responseEnd - start;
         }
       } else if (startTime >= start) {
         if (name.includes('/relations/')) loads.replies ??= responseEnd - start;
@@ -206,10 +198,9 @@ const installFrameSampler = (
     while (scroller && !/^(auto|scroll)$/.test(window.getComputedStyle(scroller).overflowY)) {
       scroller = scroller.parentElement;
     }
-    const { longId, markers } = JSON.parse(window.localStorage.getItem(keys.ids) ?? '{}') as {
-      longId?: string;
-      markers?: Record<string, { id: string; text: string }>;
-    };
+    const { longId, markers } = JSON.parse(
+      window.localStorage.getItem(keys.ids) ?? '{}'
+    ) as Partial<SampleTarget>;
     if (scroller && inner && window.getComputedStyle(inner).visibility !== 'hidden') {
       const box = scroller.getBoundingClientRect();
       const composer = document.querySelector<HTMLElement>('[contenteditable="true"]');
@@ -220,60 +211,34 @@ const installFrameSampler = (
         const rowBox = row.getBoundingClientRect();
         return rowBox.bottom > box.top + 1 && rowBox.top < bottom - 1;
       });
-      let fold: Frame['fold'];
-      if (markers) {
-        const top = Math.max(
-          box.top,
-          scroller.querySelector('[data-thread-header-banner]')?.getBoundingClientRect().bottom ??
-            box.top
-        );
-        fold = {
-          closed: [...inner.querySelectorAll('[data-turn-break] button[aria-expanded="false"]')].some(
-            (button) => button.textContent?.trim() === '10 earlier messages'
-          ),
-          gap: scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop,
-          markerTops: {},
-          rows: {},
-        };
-        for (const [name, { id, text }] of Object.entries(markers)) {
-          const row = rows.find((candidate) => candidate.dataset.messageId === id);
-          if (!row) continue;
-          const rowBox = row.getBoundingClientRect();
-          fold.rows[name] = { y: rowBox.top - box.top, height: rowBox.height };
-          if (
-            rowBox.bottom <= top ||
-            rowBox.top >= bottom ||
-            row.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false
-          ) {
-            continue;
-          }
+      const top = Math.max(
+        box.top,
+        scroller.querySelector('[data-thread-header-banner]')?.getBoundingClientRect().bottom ??
+          box.top
+      );
+      const fold = markers && {
+        closed: [...inner.querySelectorAll('[data-turn-break] button[aria-expanded="false"]')].some(
+          (button) => button.textContent?.trim() === '10 earlier messages'
+        ),
+        // Track glyphs, not rows: the reply's preview and full body can have different heights.
+        textTops: markers.map(({ id, text }) => {
+          const row = inView.find((candidate) => candidate.dataset.messageId === id);
+          if (!row) return null;
           const walk = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+          const range = document.createRange();
           for (let node = walk.nextNode(); node; node = walk.nextNode()) {
             const offset = node.textContent?.indexOf(text) ?? -1;
-            if (
-              offset < 0 ||
-              window.getComputedStyle(node.parentElement!).visibility !== 'visible'
-            ) {
+            if (offset < 0 || getComputedStyle(node.parentElement!).visibility !== 'visible')
               continue;
-            }
-            const range = document.createRange();
             range.setStart(node, offset);
             range.setEnd(node, offset + text.length);
             const rect = range.getBoundingClientRect();
-            if (
-              rect.height > 0 &&
-              rect.width > 0 &&
-              rect.top >= top &&
-              rect.bottom <= bottom &&
-              rect.left >= box.left &&
-              rect.right <= box.right
-            ) {
-              fold.markerTops[name] = rect.top - box.top;
-              break;
-            }
+            if (rect.height && rect.width && rect.top >= top && rect.bottom <= bottom)
+              return rect.top - box.top;
           }
-        }
-      }
+          return null;
+        }),
+      };
       win.firstOpenFrames.push({
         t: performance.now() - start,
         ids: rows.map((row) => row.dataset.messageId ?? ''),
@@ -337,8 +302,7 @@ const recordScreencast = async (page: Page, dir: string) => {
   };
 };
 
-const checkFirstOpen = async (page: Page, afterSpeculation: boolean) => {
-  test.setTimeout(300_000);
+const createThreadRoom = async () => {
   const run = Date.now().toString(36);
   const reader = await registerDisposableUser(`tfo_reader_${run}`, PASSWORD);
   const colleague = await registerDisposableUser(`tfo_colleague_${run}`, PASSWORD);
@@ -350,6 +314,45 @@ const checkFirstOpen = async (page: Page, afterSpeculation: boolean) => {
   });
   await joinRoom(HOMESERVER, colleague.accessToken, roomId);
   await joinRoom(HOMESERVER, agent.accessToken, roomId);
+  return { reader, colleague, agent, roomId, roomName };
+};
+
+const openCompactRoom = async (
+  page: Page,
+  { reader, colleague, roomId }: Awaited<ReturnType<typeof createThreadRoom>>,
+  target: SampleTarget,
+  sampler: Parameters<typeof installFrameSampler>[0] = KEYS
+) => {
+  // Move the thread out of first sync, leaving its root and newest reply on the card.
+  for (let index = 1; index <= ROOM_MESSAGES_AFTER; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await send(colleague, roomId, { msgtype: 'm.text', body: `Room note ${index}` });
+  }
+  await page.addInitScript(installFrameSampler, sampler);
+  await loginWithPassword(page, { homeserver: HOMESERVER, ...reader });
+  await page.evaluate(
+    ({ key, target }) => window.localStorage.setItem(key, JSON.stringify(target)),
+    {
+      key: KEYS.ids,
+      target,
+    }
+  );
+  await seedRoomOverviewState({
+    page,
+    roomId,
+    userId: reader.userId,
+    viewMode: 'compact',
+    filterState: createDefaultThreadFilterState(),
+  });
+};
+
+const sampleOpenClick = (page: Page, cold = false) =>
+  page.evaluate((cold) => (window as unknown as SamplerWindow).startFirstOpenFrames(cold), cold);
+
+const checkFirstOpen = async (page: Page, afterSpeculation: boolean) => {
+  test.setTimeout(300_000);
+  const fixture = await createThreadRoom();
+  const { reader, colleague, agent, roomId, roomName } = fixture;
   const rootId = await send(reader, roomId, {
     msgtype: 'm.text',
     body: 'Release checklist for this week. Post every step here.',
@@ -370,26 +373,7 @@ const checkFirstOpen = async (page: Page, afterSpeculation: boolean) => {
     body: 'Secret for the deploy: sent.',
     'm.relates_to': inThread(rootId),
   });
-  // Later room messages push the thread out of the client's first sync, so it knows the thread
-  // only from its card: the root and its newest reply.
-  for (let index = 1; index <= ROOM_MESSAGES_AFTER; index += 1) {
-    // eslint-disable-next-line no-await-in-loop
-    await send(colleague, roomId, { msgtype: 'm.text', body: `Room note ${index}` });
-  }
-
-  await page.addInitScript(installFrameSampler, KEYS);
-  await loginWithPassword(page, { homeserver: HOMESERVER, ...reader });
-  await page.evaluate(({ key, value }) => window.localStorage.setItem(key, value), {
-    key: KEYS.ids,
-    value: JSON.stringify({ longId }),
-  });
-  await seedRoomOverviewState({
-    page,
-    roomId,
-    userId: reader.userId,
-    viewMode: 'compact',
-    filterState: createDefaultThreadFilterState(),
-  });
+  await openCompactRoom(page, fixture, { longId });
   const [speculativePage, card] = await Promise.all([
     afterSpeculation
       ? page.waitForResponse(
@@ -415,21 +399,13 @@ const checkFirstOpen = async (page: Page, afterSpeculation: boolean) => {
 
   const label = afterSpeculation ? 'speculative-open' : 'first-open';
   const stopScreencast = SHOTS ? await recordScreencast(page, `${SHOTS}/${label}`) : undefined;
-  await page.evaluate(() =>
-    (window as unknown as { startFirstOpenFrames: () => void }).startFirstOpenFrames()
-  );
+  await sampleOpenClick(page);
   await card.click();
   await expect(page.locator(`[data-message-id="${newestId}"]`)).toBeAttached({ timeout: 30_000 });
   await page.waitForTimeout(SAMPLE_MS);
   await stopScreencast?.();
-  const { frames, dataAt } = await page.evaluate(() => {
-    const win = window as unknown as {
-      firstOpenFrames: Frame[];
-      firstOpenLoads: { replies?: number; sidecar?: number };
-    };
-    const { replies = 0, sidecar = 0 } = win.firstOpenLoads;
-    return { frames: win.firstOpenFrames, dataAt: Math.round(Math.max(replies, sidecar)) };
-  });
+  const { frames, loads } = await readSamples(page);
+  const dataAt = Math.round(Math.max(loads.replies ?? 0, loads.sidecar ?? 0));
   writeFileSync(test.info().outputPath('frames.json'), JSON.stringify({ dataAt, frames }));
 
   const painted = frames.findIndex((frame) => frame.ids.some((id) => id !== rootId));
@@ -498,17 +474,8 @@ test('a thread opened after its card loads also paints once, its long reply whol
 
 const checkFoldedColdOpen = async (page: Page, browserName: string) => {
   test.setTimeout(180_000);
-  const run = Date.now().toString(36);
-  const reader = await registerDisposableUser(`tfo_fold_reader_${run}`, PASSWORD);
-  const colleague = await registerDisposableUser(`tfo_fold_colleague_${run}`, PASSWORD);
-  const agent = await registerAgentAccount(HOMESERVER, 'helper');
-  const roomName = `Ribbon workshop ${run}`;
-  const roomId = await createRoom(HOMESERVER, reader.accessToken, {
-    name: roomName,
-    invite: [colleague.userId, agent.userId],
-  });
-  await joinRoom(HOMESERVER, colleague.accessToken, roomId);
-  await joinRoom(HOMESERVER, agent.accessToken, roomId);
+  const fixture = await createThreadRoom();
+  const { reader, colleague, agent, roomId, roomName } = fixture;
   // Make the thread tall enough to bottom-pin even while the long reply is a short preview.
   const rootId = await send(reader, roomId, {
     msgtype: 'm.text',
@@ -532,10 +499,6 @@ const checkFoldedColdOpen = async (page: Page, browserName: string) => {
     await reply(agent, `Green ribbon check ${index} passed.`);
   }
   const newestId = await reply(colleague, 'The ribbon samples are ready to pack.');
-  for (let index = 1; index <= ROOM_MESSAGES_AFTER; index += 1) {
-    // eslint-disable-next-line no-await-in-loop
-    await send(colleague, roomId, { msgtype: 'm.text', body: `Workshop note ${index}` });
-  }
   // Land at the latest reply rather than the first unread one.
   await matrixFetch(
     HOMESERVER,
@@ -546,145 +509,90 @@ const checkFoldedColdOpen = async (page: Page, browserName: string) => {
   const mediaPath = `/download/${url.slice('mxc://'.length)}`;
   const mediaOrigin = new URL(HOMESERVER).origin;
   const gate = deferred<void>();
-  const statuses: number[] = [];
-  let requests = 0;
-  const names = ['before', 'summary', 'after'];
-  const turnIsFolded = ({ ids, fold }: Frame) => fold?.closed === true && ids.includes(newestId);
-  const hasMarker = (frame: Frame, name: string) => frame.fold?.markerTops[name] !== undefined;
-  const visible = (frame: Frame) =>
-    turnIsFolded(frame) && names.every((name) => hasMarker(frame, name));
-  const report = (samples: Awaited<ReturnType<typeof readSamples>>) => {
-    const { frames } = samples;
-    return {
-      ...samples,
-      baseline: frames.find(visible),
-      preview: frames.find((frame) => visible(frame) && hasMarker(frame, 'preview')),
-      full: frames.find((frame) => visible(frame) && hasMarker(frame, 'full')),
-      final: frames.at(-1),
-    };
-  };
-  const opens: Partial<Record<'cold' | 'warm', ReturnType<typeof report>>> = {};
-  let phase: 'cold' | 'warm' = 'cold';
-  let stopScreencast: (() => Promise<void>) | undefined;
-  try {
-    await page.context().route(
-      (url) => url.origin === mediaOrigin && decodeURIComponent(url.pathname).endsWith(mediaPath),
-      async (route) => {
-        if (route.request().method() !== 'GET') return route.fallback();
-        requests += 1;
-        // Fetch now, but keep the actual response out of every app cache until after the click.
-        const [response] = await Promise.all([route.fetch(), gate.promise]);
-        statuses.push(response.status());
-        await route.fulfill({ response });
-      }
-    );
-    await page.exposeFunction('releaseFirstOpenSidecar', () => gate.resolve());
-    await page.addInitScript(installFrameSampler, {
-      ...KEYS,
-      mediaPath,
-      mediaOrigin,
-      holdMs: SIDECAR_HOLD_MS,
-    });
-    await loginWithPassword(page, { homeserver: HOMESERVER, ...reader });
-    await page.evaluate(({ key, value }) => window.localStorage.setItem(key, value), {
-      key: KEYS.ids,
-      value: JSON.stringify({
-        longId,
-        markers: {
-          before: { id: beforeId, text: before },
-          summary: { id: longId, text: SUMMARY },
-          preview: { id: longId, text: PREVIEW_ONLY },
-          full: { id: longId, text: SIDECAR_ONLY },
-          after: { id: afterId, text: after },
-        },
-      }),
-    });
-    await seedRoomOverviewState({
-      page,
-      roomId,
-      userId: reader.userId,
-      viewMode: 'compact',
-      filterState: createDefaultThreadFilterState(),
-    });
-    const card = await revealOlderThreadCard(page, roomName, rootId);
-    expect(statuses, 'no sidecar response was released before opening the card').toEqual([]);
-    const longRow = page.locator(`[data-message-id="${longId}"]`);
-    const open = async (cold: boolean) => {
-      await page.evaluate(
-        (release) => (window as unknown as SamplerWindow).startFirstOpenFrames(release),
-        cold
-      );
-      await card.click();
-      await expect(longRow).toContainText(SIDECAR_ONLY);
-      await page.waitForTimeout(SAMPLE_MS);
-      return report(await readSamples(page));
-    };
-    if (SHOTS && browserName === 'chromium') {
-      stopScreencast = await recordScreencast(page, `${SHOTS}/folded-turn`);
+  await page.context().route(
+    (url) => url.origin === mediaOrigin && decodeURIComponent(url.pathname).endsWith(mediaPath),
+    async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      // Fetch real Matrix media, but don't let any prefetch warm the app before the open.
+      const [response] = await Promise.all([route.fetch(), gate.promise]);
+      await route.fulfill({ response });
     }
-    opens.cold = await open(true);
-    await page.getByRole('button', { name: /\bback\b/i }).click();
-    await expect(card).toBeVisible();
-    phase = 'warm';
-    opens.warm = await open(false);
-  } finally {
-    const samples = opens[phase] ? undefined : await readSamples(page).catch(() => undefined);
-    if (samples) opens[phase] = report(samples);
-    gate.resolve();
-    writeFileSync(
-      test.info().outputPath('folded-turn-frames.json'),
-      JSON.stringify({ requests, statuses, ...opens })
-    );
-    await stopScreencast?.().catch(() => undefined);
-  }
-
-  const { cold, warm } = opens;
-  expect(statuses, 'the real sidecar download passed through the context route').toContain(200);
-  expect(
-    cold?.loads.sidecar,
-    'cold media arrived only after the click and hold'
-  ).toBeGreaterThanOrEqual(SIDECAR_HOLD_MS - 1);
-  expect(
-    cold?.full,
-    'the sidecar-only text and its neighbors fit around the closed turn'
-  ).toBeDefined();
-  expect(cold?.final?.longWhole, 'the cold open ends with the whole reply').toBe(true);
-  const warmVisible = warm!.frames.filter(visible);
-  expect(
-    warmVisible.length,
-    'text stays readable across frames after Back and reopen'
-  ).toBeGreaterThan(1);
-  expect(
-    warmVisible.every((frame) => frame.longWhole),
-    'warm frames already show the full reply'
-  ).toBe(true);
-  expect(warm?.full, 'the sidecar-only text also fits on warm reopen').toBeDefined();
-  const movement = (from: Frame, to: Frame) =>
-    Math.max(
-      ...names.map((name) => Math.abs(to.fold!.markerTops[name]! - from.fold!.markerTops[name]!))
-    );
-  expect(
-    Math.max(...warmVisible.map((frame) => movement(warmVisible[0]!, frame))),
-    'the text is stable on reopen'
-  ).toBeLessThan(2);
-
-  test.skip(
-    cold!.loads.sidecar! >= FIRST_PAINT_CAP_MS,
-    `The sidecar missed the ${FIRST_PAINT_CAP_MS} ms cap: ${JSON.stringify(cold!.loads)}`
   );
-  const { baseline, preview, full } = cold!;
-  expect(baseline, 'a cold frame visibly paints the shared markers').toBeDefined();
-  if (!baseline!.longWhole) {
-    expect(preview, 'the preview-only text also fits in a cold frame').toBeDefined();
-    expect(preview!.t, 'the preview painted while the sidecar was still withheld').toBeLessThan(
-      cold!.loads.sidecar!
-    );
-  }
+  await page.exposeFunction('releaseFirstOpenSidecar', () => gate.resolve());
+  await openCompactRoom(
+    page,
+    fixture,
+    {
+      longId,
+      markers: [
+        { id: beforeId, text: before },
+        { id: longId, text: SUMMARY },
+        { id: afterId, text: after },
+      ],
+    },
+    { ...KEYS, mediaPath, mediaOrigin, holdMs: SIDECAR_HOLD_MS }
+  );
+  const card = await revealOlderThreadCard(page, roomName, rootId);
+  const open = async (phase: 'cold' | 'warm') => {
+    await sampleOpenClick(page, phase === 'cold');
+    await card.click();
+    await expect(page.locator(`[data-message-id="${longId}"]`)).toContainText(SIDECAR_ONLY);
+    await page.waitForTimeout(SAMPLE_MS);
+    const samples = await readSamples(page);
+    writeFileSync(test.info().outputPath(`${phase}-frames.json`), JSON.stringify(samples));
+    if (SHOTS && browserName === 'webkit') {
+      mkdirSync(`${SHOTS}/folded-turn-webkit`, { recursive: true });
+      await page.screenshot({ path: `${SHOTS}/folded-turn-webkit/${phase}.png` });
+    }
+    return samples;
+  };
+  const stopScreencast =
+    SHOTS && browserName === 'chromium'
+      ? await recordScreencast(page, `${SHOTS}/folded-turn`)
+      : undefined;
+  const [cold, warm] = await (async () => {
+    try {
+      const cold = await open('cold');
+      await page.getByRole('button', { name: /\bback\b/i }).click();
+      await expect(card).toBeVisible();
+      return [cold, await open('warm')];
+    } finally {
+      gate.resolve();
+      await stopScreencast?.();
+    }
+  })();
+
   expect(
-    movement(baseline!, full!),
-    `cold text moved as the sidecar filled (${baseline!.t} to ${full!.t} ms; see folded-turn-frames.json)`
-  ).toBeLessThan(2);
-  expect(baseline!.longWhole, 'the first visible frame already shows the full reply').toBe(true);
+    cold.loads.sidecar,
+    'the real sidecar arrived after the click and hold'
+  ).toBeGreaterThanOrEqual(SIDECAR_HOLD_MS - 1);
+  for (const [phase, { frames }] of [
+    ['cold', cold],
+    ['warm', warm],
+  ] as const) {
+    const painted = frames.filter((frame) => frame.fold?.textTops.some((top) => top !== null));
+    expect(painted.length, `${phase}: multiple frames paint text`).toBeGreaterThan(1);
+    const first = painted[0]!;
+    expect(
+      first.fold!.textTops.every((top) => top !== null),
+      `${phase}: all text fits`
+    ).toBe(true);
+    expect(
+      painted.filter((frame) => !frame.fold!.closed || !frame.ids.includes(newestId)),
+      `${phase}: lower turn stays folded`
+    ).toEqual([]);
+    expect(
+      painted
+        .filter((frame) =>
+          frame.fold!.textTops.some(
+            (top, index) => top === null || Math.abs(top - first.fold!.textTops[index]!) > 1
+          )
+        )
+        .map((frame) => ({ t: frame.t, textTops: frame.fold!.textTops })),
+      `${phase}: no visible text moves after first paint (see ${phase}-frames.json)`
+    ).toEqual([]);
+    expect(first.longWhole, `${phase}: first visible paint has the full reply`).toBe(true);
+  }
 };
 
 test.describe('cold open above a folded turn', () => {

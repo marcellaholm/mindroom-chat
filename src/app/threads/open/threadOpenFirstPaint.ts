@@ -42,6 +42,7 @@ import {
   type LongTextSource,
 } from '../../matrix/protocol/longText';
 import { getEditedEvent, getLatestMessageContent, reactionOrEditEvent } from '../../matrix/room';
+import { isRowlessTimelineEvent } from '../../event-store/timeline/timelineRowTypes';
 
 /** How long a first open waits for a view without missing replies before it paints what it has. */
 export const THREAD_FIRST_PAINT_CAP_MS = 600;
@@ -97,7 +98,8 @@ export const threadSeedHasGap = (
 /** The long texts of the last rows the thread shows, read from their shown versions. */
 export const getTailLongTextSources = (
   rows: readonly MatrixEvent[],
-  timelineSet: Pick<EventTimelineSet, 'relations'> | undefined
+  timelineSetFor?: (row: MatrixEvent) => Pick<EventTimelineSet, 'relations'> | undefined,
+  isHidden?: (row: MatrixEvent) => boolean
 ): LongTextSource[] => {
   const sources: LongTextSource[] = [];
   let scannedRows = 0;
@@ -107,9 +109,9 @@ export const getTailLongTextSources = (
     index -= 1
   ) {
     const row = rows[index]!;
-    if (reactionOrEditEvent(row) || row.isRedaction()) continue;
+    if (isRowlessTimelineEvent(row) || isHidden?.(row)) continue;
     scannedRows += 1;
-    const edit = getEditedEvent(row.getId() ?? '', row, timelineSet);
+    const edit = getEditedEvent(row.getId() ?? '', row, timelineSetFor?.(row));
     const source = getLongTextSource(getLatestMessageContent(row, edit));
     if (source) sources.push({ ...source, owner: getEventAttachmentOwnerForEdit(row, edit) });
   }
@@ -215,11 +217,13 @@ export const createThreadFirstPaintGate = ({
   mx,
   readTail,
   onRelease,
+  deadline = Date.now() + THREAD_FIRST_PAINT_CAP_MS,
 }: {
   held: boolean;
   mx: MatrixClient;
   readTail: () => LongTextSource[];
   onRelease: () => void;
+  deadline?: number;
 }) => {
   let open = !held;
   let loading = false;
@@ -230,7 +234,7 @@ export const createThreadFirstPaintGate = ({
     clearTimeout(timer);
     onRelease();
   };
-  const timer = held ? setTimeout(release, THREAD_FIRST_PAINT_CAP_MS) : undefined;
+  const timer = held ? setTimeout(release, Math.max(0, deadline - Date.now())) : undefined;
   const loadTail = async () => {
     while (!open) {
       const cold = readTail().filter((source) => {
