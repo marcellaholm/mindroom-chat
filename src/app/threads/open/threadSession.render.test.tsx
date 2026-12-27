@@ -23,6 +23,7 @@ import { useThreadPagination } from './useThreadPagination';
 import { useThreadGapRecovery, type ThreadGapRecoveryOptions } from './useThreadGapRecovery';
 import { useThreadSession } from './useThreadSession';
 import { useThreadTimelineState } from '../../timeline/useThreadTimelineState';
+import { useThreadOpeningLongText } from '../../timeline/useThreadOpeningLongText';
 import { showThreadLoadOlderMessages } from '../../timeline/roomTimelineWindowController';
 import { useRoomLiveRenderController } from '../../timeline/roomLiveRenderController';
 import type { ThreadOpenRuntime } from './threadSessionTypes';
@@ -2058,6 +2059,88 @@ describe('the first paint of a thread', () => {
       threadMessage(room.roomId, '$prewarmed', 1.5, { threadId: '$root', body: 'Prewarmed' }),
     ]);
   };
+
+  const openFoldedSeed = async (foldedCount: number) => {
+    const { mx, room, sidecar, source } = setup('seed');
+    const folded = Array.from({ length: foldedCount }, (_, index) =>
+      threadMessage(room.roomId, `$folded-${index}`, 4 + index, {
+        threadId: '$root',
+        sender: '@mindroom_dev:example.org',
+      })
+    );
+    const latest = threadMessage(room.roomId, '$latest', 20, { threadId: '$root' });
+    saveThreadOpenSeedSnapshot(room, '$root', [
+      ...getThreadOpenSeedSnapshot(room, '$root'),
+      ...folded,
+    ]);
+    vi.spyOn(mx, 'supportsThreads').mockReturnValue(true);
+    const thread = room.createThread('$root', room.findEventById('$root')!, [], false, true);
+    thread.initialEventsFetched = true;
+    thread.serverThreadSummary = { count: 3 + foldedCount, latest_event: latest.event as IEvent };
+    thread.timelineSet.addEventsToTimeline([latest], true, false, thread.liveTimeline, null);
+    thread.liveTimeline.setPaginationToken('older', Direction.Backward);
+    const foldedIds = new Set(folded.map((row) => row.getId()));
+    const isHidden = (row: MatrixEvent) => foldedIds.has(row.getId());
+    const timelineSetFor = () => thread.timelineSet;
+    function View() {
+      const { session, timeline } = useRenderedThreadSession({
+        mx,
+        room,
+        threadId: '$root',
+        deferWork: true,
+      });
+      const rows = timeline.threadEvents;
+      const held = useThreadOpeningLongText({
+        visit: '$root',
+        opensAtLatest: true,
+        hasClosedTurns: rows.some(isHidden),
+        firstPaint: session.snapshot.open.firstPaint,
+        mx,
+        rows,
+        timelineSetFor,
+        isHidden,
+        revision: String(session.snapshot.timelineRevision),
+      });
+      return <>{!held && renderBodies(rows.filter((row) => !isHidden(row)))}</>;
+    }
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<View />);
+    });
+    rendererCleanup.track(renderer);
+    return { bodies: () => readBodies(renderer), mx, sidecar, source };
+  };
+
+  it('checks the folded seed before painting the partial SDK slice on a click', async () => {
+    vi.useFakeTimers();
+    deferUntilAfterFrame();
+    const { bodies, mx, sidecar, source } = await openFoldedSeed(11);
+    expect(bodies()).toEqual([]);
+    expect(hydrateCachedLongText).not.toHaveBeenCalled();
+    await tick(17);
+    expect(bodies()).toEqual([]);
+    expect(hydrateCachedLongText).toHaveBeenCalledExactlyOnceWith(
+      mx,
+      expect.objectContaining({ mxcUri: source.mxcUri })
+    );
+    await act(async () => {
+      sidecar.resolve(await hydrateLongTextSource(source, async () => '{"body":"Full reply"}', mx));
+    });
+    expect(bodies()).toEqual(['Root $root', 'Reply 2', 'Reply 3', '$latest']);
+  });
+
+  it('paints a folded thread without a second blocking load when the raw tail failed', async () => {
+    vi.useFakeTimers();
+    deferUntilAfterFrame();
+    const { bodies, sidecar, source } = await openFoldedSeed(2);
+    await tick(17);
+    expect(bodies()).toEqual([]);
+    expect(hydrateCachedLongText).toHaveBeenCalledTimes(1);
+    // The real hydration resolves to the preview when the download or validation fails.
+    await act(async () => sidecar.resolve(source.previewContent));
+    expect(bodies()).toEqual(['Root $root', 'Reply 2', 'Reply 3', '$latest']);
+    expect(hydrateCachedLongText).toHaveBeenCalledTimes(1);
+  });
 
   it('reads a longer seed that arrives in the deferred open frame', async () => {
     vi.useFakeTimers();

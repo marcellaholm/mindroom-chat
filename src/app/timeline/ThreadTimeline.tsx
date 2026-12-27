@@ -1154,7 +1154,7 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
     visit,
     opensAtLatest: opensAtLatest && !session.targets.getPending(),
     hasClosedTurns: closedBreakKeys.size > 0,
-    deadline: session.snapshot.open.firstPaintDeadline,
+    firstPaint: session.snapshot.open.firstPaint,
     mx,
     rows: threadEvents,
     timelineSetFor: timelineSetForRow,

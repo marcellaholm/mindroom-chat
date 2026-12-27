@@ -1,4 +1,5 @@
 import type { EventTimeline, MatrixClient, MatrixEvent, Room, Thread } from 'matrix-js-sdk';
+import type { LongTextSource } from '../../matrix/protocol/longText';
 import type { SyncEngine } from '../../event-store/engine';
 import type { PersistThreadEventCache } from '../../event-store/engine/enginePersistFacade';
 import type { ThreadCacheCoverage } from '../../event-store/threads/types';
@@ -19,6 +20,11 @@ export type PendingThreadTarget = Readonly<{
   align?: 'start';
   attempts: number;
 }>;
+/** The viewport uses the same deadline and does not block again on a tried raw-tail sidecar. */
+export type ThreadFirstPaint = Readonly<{
+  deadline: number;
+  wasTried: (source: LongTextSource) => boolean;
+}>;
 export type ThreadSessionSnapshot = Readonly<{
   route: ThreadRoute;
   open: Readonly<{
@@ -29,8 +35,7 @@ export type ThreadSessionSnapshot = Readonly<{
     settled: boolean;
     /** The first paint waits for the replies the open's first rows would leave out. */
     firstPaintHeld: boolean;
-    /** Absolute deadline shared with the viewport's folded-row check. */
-    firstPaintDeadline?: number;
+    firstPaint?: ThreadFirstPaint;
     editResetEpoch: number;
     /** A verified permalink row, not evidence of loaded thread history. */
     detachedTarget?: MatrixEvent;

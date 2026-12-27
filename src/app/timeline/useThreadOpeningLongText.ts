@@ -6,6 +6,7 @@ import {
   getTailLongTextSources,
   hasColdLongTextSource,
 } from '../threads/open/threadOpenFirstPaint';
+import type { ThreadFirstPaint } from '../threads/open/threadSessionTypes';
 import { useViewScopedFlag } from './roomTimelineViewScope';
 
 /**
@@ -17,7 +18,7 @@ export const useThreadOpeningLongText = ({
   visit,
   opensAtLatest,
   hasClosedTurns,
-  deadline,
+  firstPaint,
   mx,
   rows,
   timelineSetFor,
@@ -27,7 +28,7 @@ export const useThreadOpeningLongText = ({
   visit: string;
   opensAtLatest: boolean;
   hasClosedTurns: boolean;
-  deadline?: number;
+  firstPaint?: ThreadFirstPaint;
   mx: MatrixClient;
   rows: readonly MatrixEvent[];
   timelineSetFor: (row: MatrixEvent) => Pick<EventTimelineSet, 'relations'> | undefined;
@@ -39,9 +40,14 @@ export const useThreadOpeningLongText = ({
   const checking = !checked.current.value && opensAtLatest && rows.length > 0;
   const tail = useMemo(() => {
     void revision; // Relations can change without replacing the row object.
-    return checking && hasClosedTurns ? getTailLongTextSources(rows, timelineSetFor, isHidden) : [];
-  }, [checking, hasClosedTurns, isHidden, revision, rows, timelineSetFor]);
+    return checking && hasClosedTurns
+      ? getTailLongTextSources(rows, timelineSetFor, isHidden).filter(
+          (source) => !firstPaint?.wasTried(source)
+        )
+      : [];
+  }, [checking, firstPaint, hasClosedTurns, isHidden, revision, rows, timelineSetFor]);
   const tailRef = useLatestRef(tail);
+  const deadline = firstPaint?.deadline;
   const wait =
     checking &&
     (deadline === undefined || Date.now() < deadline) &&

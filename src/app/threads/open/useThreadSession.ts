@@ -51,6 +51,7 @@ import {
 } from './threadOpenFirstPaint';
 import type {
   PendingThreadTarget,
+  ThreadFirstPaint,
   ThreadOpenRuntime,
   ThreadRoute,
   ThreadSession,
@@ -73,7 +74,7 @@ const initialState = {
 };
 
 type ThreadSessionState = typeof initialState & {
-  firstPaintDeadline?: number;
+  firstPaint?: ThreadFirstPaint;
   cacheCoverage?: ThreadCacheCoverage;
   detachedTarget?: { route: ThreadRoute; event: MatrixEvent };
   /** Complete cache is independent of first-page initialization, but not a room sync gap or newer SDK state. */
@@ -429,15 +430,14 @@ export const useThreadSession = (route: ThreadRoute): ThreadSession => {
         const firstPaintDeadline = shouldScrollToLatestOnOpen
           ? Date.now() + THREAD_FIRST_PAINT_CAP_MS
           : undefined;
-        const reset = (firstPaintHeld = false, openInFlight = false) => {
+        const reset = (opening?: Pick<ThreadSessionState, 'firstPaintHeld' | 'firstPaint'>) => {
           const epoch = ++editResetEpoch;
           pending = undefined;
           publish((current) => ({
             ...resetOpenState(current, current.generation),
-            openInFlight,
+            ...opening,
+            openInFlight: opening !== undefined,
             editResetEpoch: epoch,
-            firstPaintHeld,
-            firstPaintDeadline,
           }));
           render.reset(threadId);
         };
@@ -497,9 +497,16 @@ export const useThreadSession = (route: ThreadRoute): ThreadSession => {
         const hasReplyGap = shouldScrollToLatestOnOpen && threadOpenSeedSession.hasGap();
         const hasColdInitialTail =
           shouldScrollToLatestOnOpen && !hasReplyGap && hasColdLongTextSource(readTail(), mx);
-        // Hold partial first paint until known replies arrive and the shown tail's long texts load.
+        // A matching seed can prove coverage the SDK slice alone does not have. During a click,
+        // keep that partial slice from painting before deferred work supplies the viewport's rows.
+        const seedFillsGap =
+          deferWork &&
+          shouldScrollToLatestOnOpen &&
+          !hasReplyGap &&
+          !hasColdInitialTail &&
+          threadSeedHasGap(room, threadId, []);
         const firstPaint = createThreadFirstPaintGate({
-          held: hasReplyGap || hasColdInitialTail,
+          held: hasReplyGap || hasColdInitialTail || !!seedFillsGap,
           mx,
           readTail,
           deadline: firstPaintDeadline,
@@ -509,7 +516,14 @@ export const useThreadSession = (route: ThreadRoute): ThreadSession => {
             scheduleWarmContent();
           },
         });
-        const resetForOpen = () => reset(firstPaint.held, true);
+        const resetForOpen = () =>
+          reset({
+            firstPaintHeld: firstPaint.held,
+            firstPaint:
+              firstPaintDeadline === undefined
+                ? undefined
+                : { deadline: firstPaintDeadline, wasTried: firstPaint.wasTried },
+          });
         // A held paint is urgent: partial rows must not flash. So is a reopen, whose rows are on
         // screen: the virtualizer takes its options during render, so row sizes that arrive during
         // a sliced render of the shorter list go to the wrong rows. A fresh open changes no rows
@@ -820,7 +834,7 @@ export const useThreadSession = (route: ThreadRoute): ThreadSession => {
             // Keep the captured cold tail behind its own hold. Otherwise take a longer seed
             // if the room published it before this frame's deferred open work started.
             threadOpenSeedSession.applyUntargetedThreadSeed({ reread: !hasColdInitialTail });
-            if (hasColdInitialTail) firstPaint.ready();
+            if (!hasReplyGap) firstPaint.ready();
           } else {
             threadOpenSeedSession.applyInitialRoomThreadSeed();
           }
@@ -961,7 +975,7 @@ export const useThreadSession = (route: ThreadRoute): ThreadSession => {
         sdkReady,
         settled: initialCacheHydrated && !openInFlight && (sdkReady || loadError),
         firstPaintHeld,
-        firstPaintDeadline: state.firstPaintDeadline,
+        firstPaint: state.firstPaint,
         editResetEpoch,
         loadError,
         detachedTarget:

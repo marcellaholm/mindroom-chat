@@ -250,6 +250,7 @@ export const createThreadFirstPaintGate = ({
   };
   return {
     held,
+    wasTried: (source: LongTextSource) => tried.has(getLongTextSourceIdentity(source)),
     isOpen: () => open,
     /** The view has every reply: load its tail, then paint. A call while loading reads it again. */
     ready: () => {

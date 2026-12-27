@@ -42,7 +42,7 @@ const setup = () => {
       visit: 'thread',
       opensAtLatest: true,
       hasClosedTurns: true,
-      deadline: 600,
+      firstPaint: { deadline: 600, wasTried: () => false },
       rows,
       mx,
       timelineSetFor,
