@@ -587,24 +587,27 @@
   },
   "featureUi": {
     "desktopProfiles": {
-      "title": "プロファイル",
+      "title": "個別のアプリ",
       "close": "閉じる",
-      "description": "各プロファイルは、固有のアイコンとアカウントを持つ別のアプリとして開きます。",
-      "current": "現在",
+      "description": "個別のアプリごとに専用のアイコンとアカウントがあります。",
+      "current": "このアプリ",
       "open": "開く",
       "edit": "編集",
-      "name": "プロファイル名",
+      "name": "アプリ名",
       "icon": "アプリアイコン",
       "chooseImage": "画像を選択…",
       "openOnLaunch": "起動時に開く",
       "delete": "削除",
       "cancel": "キャンセル",
       "save": "保存",
-      "create": "新しいプロファイル",
+      "create": "新しい個別のアプリ",
       "confirmDelete": "このデバイスから {{name}} とそのローカルアカウントおよびデータを削除しますか？",
-      "running": "削除する前にこのプロファイルを閉じてください。",
+      "running": "削除する前にこのアプリを閉じてください。",
       "invalidImage": "各辺が 64〜8192 ピクセルで、10 MB 以下の PNG または JPEG を選んでください。",
-      "error": "プロファイルの操作を完了できませんでした。もう一度お試しください。",
+      "error": "個別のアプリに対する操作を完了できませんでした。もう一度お試しください。",
+      "openAccountAria": "{{name}} を個別のアプリとして開く",
+      "manage": "個別のアプリ…",
+      "accountCopy": "このアカウントには専用のアプリがあります。このコピーを削除する前に、そのアプリを検証し、暗号化されたメッセージを確認してください。",
       "presets": {
         "teal": "青緑",
         "cobalt": "コバルト",
@@ -2249,6 +2252,7 @@
       "mindroomHtmlBlocks": {
         "toolRunningFor": "{{duration}}実行中",
         "toolCallFailed": "完了しませんでした",
+        "toolCallNoResult": "この返信に結果はありません",
         "toolCallsAlsoFailed": "· {{failed}} 件未完了",
         "toolCallsRanFailed_other": "{{count}} 件のツール呼び出しを実行済み · {{failed}} 件未完了",
         "stepCommand": "コマンド",
@@ -2690,6 +2694,7 @@
     },
     "models": {
       "modelPicker": {
+        "selected": "選択済み",
         "checkingAvailability": "モデルの利用可否を確認中…",
         "useRoomModel": "ルームのモデルを使う",
         "currentChoiceUnknown": "このスレッドで使用中のモデルはまだ分かりません。",
@@ -3798,6 +3803,12 @@
     "close": "検索を閉じる"
   },
   "recall": {
+    "automaticNotice": "{{host}} を使った意味検索が有効です。",
+    "meaningOffer": "{{host}} を使って意味でも検索する",
+    "meaningDisclosure": "検索クエリと、暗号化されていないルームのメッセージやタイトル（ダイレクトメッセージを含む）を送信します。",
+    "turnMeaningOn": "有効にする",
+    "turnMeaningOff": "意味検索を無効にする",
+    "dismissMeaning": "閉じる",
     "title": "ダウンロード済みの履歴を検索",
     "description": "キーワード検索は既定で有効です。このデバイスの履歴を使って、「何でも検索」で過去のメッセージやスレッドのタイトルを見つけられます。",
     "off": "オフ",

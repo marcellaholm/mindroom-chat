@@ -587,24 +587,27 @@
   },
   "featureUi": {
     "desktopProfiles": {
-      "title": "Profil",
+      "title": "Aplikasi terpisah",
       "close": "Tutup",
-      "description": "Setiap profil membuka aplikasi terpisah dengan ikon dan akunnya sendiri.",
-      "current": "Saat ini",
+      "description": "Setiap aplikasi terpisah memiliki ikon dan akun sendiri.",
+      "current": "Aplikasi ini",
       "open": "Buka",
       "edit": "Edit",
-      "name": "Nama profil",
+      "name": "Nama aplikasi",
       "icon": "Ikon aplikasi",
       "chooseImage": "Pilih gambar…",
       "openOnLaunch": "Buka saat mulai",
       "delete": "Hapus",
       "cancel": "Batal",
       "save": "Simpan",
-      "create": "Profil baru",
+      "create": "Aplikasi terpisah baru",
       "confirmDelete": "Hapus {{name}} beserta akun dan data lokalnya dari perangkat ini?",
-      "running": "Tutup profil ini sebelum menghapusnya.",
+      "running": "Tutup aplikasi ini sebelum menghapusnya.",
       "invalidImage": "Pilih PNG atau JPEG hingga 10 MB dan 64 sampai 8192 piksel per sisi.",
-      "error": "Tindakan profil tidak dapat diselesaikan. Coba lagi.",
+      "error": "Tindakan pada aplikasi terpisah tidak dapat diselesaikan. Coba lagi.",
+      "openAccountAria": "Buka {{name}} sebagai aplikasi terpisah",
+      "manage": "Aplikasi terpisah…",
+      "accountCopy": "Akun ini memiliki aplikasi sendiri. Verifikasi aplikasi itu dan periksa pesan terenkripsinya sebelum menghapus salinan ini.",
       "presets": {
         "teal": "Hijau kebiruan",
         "cobalt": "Kobalt",
@@ -2249,6 +2252,7 @@
       "mindroomHtmlBlocks": {
         "toolRunningFor": "Berjalan selama {{duration}}",
         "toolCallFailed": "Tidak selesai",
+        "toolCallNoResult": "Tidak ada hasil dalam balasan ini",
         "toolCallsAlsoFailed": "· {{failed}} tidak selesai",
         "toolCallsRanFailed_other": "{{count}} panggilan alat dijalankan · {{failed}} tidak selesai",
         "stepCommand": "Perintah",
@@ -2690,6 +2694,7 @@
     },
     "models": {
       "modelPicker": {
+        "selected": "Dipilih",
         "checkingAvailability": "Memeriksa ketersediaan model…",
         "useRoomModel": "Gunakan model ruangan",
         "currentChoiceUnknown": "Model yang sedang digunakan di utas ini belum diketahui.",
@@ -3798,6 +3803,12 @@
     "close": "Tutup pencarian"
   },
   "recall": {
+    "automaticNotice": "Pencarian berdasarkan makna aktif melalui {{host}}.",
+    "meaningOffer": "Cari juga berdasarkan makna melalui {{host}}",
+    "meaningDisclosure": "Mengirim pencarian serta pesan dan judul dari ruang yang tidak terenkripsi, termasuk pesan langsung.",
+    "turnMeaningOn": "Aktifkan",
+    "turnMeaningOff": "Nonaktifkan pencarian berdasarkan makna",
+    "dismissMeaning": "Abaikan",
     "title": "Cari riwayat yang diunduh",
     "description": "Pencarian kata kunci aktif secara bawaan. Temukan pesan lama dan judul utas di Cari apa saja menggunakan riwayat di perangkat ini.",
     "off": "Nonaktif",

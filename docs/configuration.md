@@ -190,9 +190,16 @@ On top of these, each person picks which of Threads, Canvases, Connections, Expl
 The choice is stored in the account's `io.mindroom.settings` account data, so it follows the account to every device; a button the deployment hides has no switch there.
 A hidden page stays reachable: Threads, Connections and Explore Community from the ⋮ menu of Home, Create Space from the command palette, the command palette from its keyboard shortcut (Ctrl + K, or ⌘ K on Apple devices), and Local MindRoom from its Settings page.
 
-The rail's account menu names the signed-in account, shows its status when the server supports it, and offers Add account, Settings, Profiles in the desktop app, and Log out.
+The rail's account menu names the signed-in account, shows its status when the server supports it, and offers Add account, Settings, and Log out.
 Log out asks for confirmation first.
 With more than one account on the device, the menu lists each other account for quick switching and offers Manage accounts to open the Accounts dialog, where an inactive account can be removed.
+On desktop, **Manage accounts** is always available, and its **Separate apps…** button opens the separate app editor.
+Use **Open as a separate app** next to another account to open a new app, then sign in there.
+Once the other app reports that account, choosing it from the account menu opens the other app instead of switching in this window.
+**Switch** in **Manage accounts** still switches in this window, even if the other app is signed in.
+Verify the other app and check that its encrypted messages are readable before removing the original copy in **Manage accounts**.
+Signing out of the other app or deleting it makes the original copy switchable from the account menu again.
+If the original app is signed out, choose the retained account on its sign-in page without signing in again.
 
 Thirteen more preferences follow the account to every device: Markdown, Enter for a new line, hiding membership changes, hiding profile changes, Show Tool Calls, Show usage details, link previews in unencrypted rooms, hiding typing and read receipts, the 24-hour clock, the date format, what Send does while an agent replies, Media compression, and Compress large files (.zip). Settings labels each of them "Your account (all devices)".
 
@@ -246,7 +253,7 @@ The prompt appears once per account per app start when the account is in an encr
 
 #### Share your camera or screen with a voice agent
 
-Use **Share with** in the call controls of the primary Mac profile (macOS 15.2 or newer) to choose an ordinary window or an entire display.
+Use **Share with** in the call controls of the primary Mac app (macOS 15.2 or newer) to choose an ordinary window or an entire display.
 On Mac, mobile, and the web, use **Start Camera** in an eligible call and confirm **Share camera** to start OpenAI live camera viewing.
 This requires an invite-only agent call with exactly your device and the agent's device.
 The agent's device must be signed by its owner and publish media that matches the call's encryption mode.
@@ -557,21 +564,38 @@ The client reads these keys from the homeserver's `/.well-known/matrix/client`:
 
 **Keywords** is on by default and adds downloaded messages and thread titles to **Find anything** without sending them or your query to an embedding provider.
 Choose **Off** in **Settings > Storage & offline** to turn it off; ordinary title and server search still work.
+On **All**, titles from downloaded history can fill free places under **Threads** when they reorder the typed words or shorten a word to at least three letters (four for a one-word search).
+A history title that matches the typed phrase stays under **Messages** unless it is already listed under **Threads**.
 **Messages** combines server and downloaded hits, keeps one row per message, and ranks a phrase above the same words in a different order.
 Put a phrase in straight or curly double quotes to require the complete phrase in **Find anything** and **Message Search**.
-Meaning-only matches appear below **See all results** in **Related** and are not searched for quoted phrases.
+Below **See all results**, **Related** shows the closest matches by meaning, skipping results already listed above it.
+Quoted searches do not show **Related**.
 Use the room's offline download to include older events that are not on the device yet.
 Messages already saved in the device's cache are searchable while you are joined to the room.
 When a saved encrypted message has no key on this device, indexing asks the homeserver's key backup for it, as Chat's background download already does.
 
-**Keywords + meaning** requires approval for a specific provider, destination and model for your account on this device.
-The connection test sends only fixed sample text, but approval lets Chat send eligible downloaded and future message and title text (including unencrypted direct messages) and search queries to that provider.
+When you have not chosen a search mode, **Keywords + meaning** turns on automatically if a fresh site `config.json` names an HTTPS MindRoom server in `mindroom.computers.apiUrl` or `mindroom.computers.trustedApiUrls` and that server has recall enabled and is available under your **Computer service URL** setting.
+Native apps use their bundled config.
+Without fresh site config, Chat does not turn meaning search on automatically.
+Before turning on automatically, meaning search reserves a little local storage so you can turn it off, and stays off if that reservation fails.
+The site config is loaded at startup, so an open tab learns of a server withdrawn from the file on its next start.
+**Find anything** shows which server is in use until you dismiss the notice and lets you turn off meaning search, which keeps **Keywords** selected across reloads and removes the stored meaning-search vectors.
+You can also see the automatic server and change the search mode in **Settings > Storage & offline**.
+
+On other sites, **Find anything** can offer **Turn on** when an agent in a joined room advertises an HTTPS server with a recall hint and the site and your **Computer service URL** setting allow Chat to use that server.
+The hint is not trusted and does not cause a request to the server.
+One tap tests and approves that host even if you close **Find anything** while the test is running.
+Dismissing either notice hides it for this account on this device.
+The connection test sends fixed sample text only.
+When meaning search is on, Chat sends eligible downloaded and future message and title text, including unencrypted direct messages, and search queries to the provider.
 Encrypted room content is never sent, and a provider can charge for processing.
 
-A discovered MindRoom server must offer recall at its authenticated HTTPS origin.
-Its operator configures embedding access, the model and the provider destination; Chat pins the server's signature and vector width and does not fall back to Matrix HTTP or a different host.
-If instance-wide access is not available, choose a joined room where an agent advertises that exact origin before testing the connection.
-Chat uses the approved room for admission only, not the room where a result was found, and stops using it if the room or agent is no longer available.
+A MindRoom server must offer recall at its authenticated HTTPS origin.
+Its operator configures embedding access, the model and the provider destination.
+Chat pins the server's signature and vector width and does not follow redirects or fall back to Matrix HTTP or a different host.
+Automatic and one-tap setup try instance-wide access first and, if denied, try up to three joined rooms in which agents advertise that exact origin.
+In the full settings form, you can choose the access room yourself.
+Chat uses the access room for admission only, not the room where a result was found, and stops using it if the room or agent is no longer available.
 For a **Custom OpenAI-compatible endpoint**, enter the complete embeddings URL, model and any literal prefixes the model expects.
 The endpoint must accept `POST` with `model`, `input`, `encoding_format: "float"` and optional `dimensions`, and return an indexed float vector for each input.
 The endpoint must use browser-trusted HTTPS, except for HTTP loopback where supported by the web browser.
@@ -579,5 +603,6 @@ A cross-origin endpoint must permit the Chat origin through CORS, including `Con
 Browser local-network and mixed-content policies still apply, and redirects are not followed.
 A custom access key is only held in memory, so a keyed provider must be tested and approved again after reopening the app.
 
-Changing destinations or settings requires new consent.
-If the provider fails or changes its signature or vector width, keyword search continues without silently resending text to another provider.
+Changing an approved destination or model requires new consent.
+If the model changes on an automatically selected server, Chat can discard vectors from the old model and retest on that same site-named origin once before the next start.
+If meaning search fails, keyword search continues without silently resending text to another provider.

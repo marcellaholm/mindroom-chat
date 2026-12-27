@@ -601,24 +601,27 @@
   },
   "featureUi": {
     "desktopProfiles": {
-      "title": "Profielen",
+      "title": "Aparte apps",
       "close": "Sluiten",
-      "description": "Elk profiel opent een aparte app met een eigen pictogram en eigen accounts.",
-      "current": "Huidig",
+      "description": "Elke aparte app heeft een eigen pictogram en eigen accounts.",
+      "current": "Deze app",
       "open": "Openen",
       "edit": "Bewerken",
-      "name": "Profielnaam",
+      "name": "Appnaam",
       "icon": "App-pictogram",
       "chooseImage": "Afbeelding kiezen…",
       "openOnLaunch": "Openen bij opstarten",
       "delete": "Verwijderen",
       "cancel": "Annuleren",
       "save": "Opslaan",
-      "create": "Nieuw profiel",
+      "create": "Nieuwe aparte app",
       "confirmDelete": "{{name}} en de lokale accounts en gegevens ervan van dit apparaat verwijderen?",
-      "running": "Sluit dit profiel voordat je het verwijdert.",
+      "running": "Sluit deze app voordat je die verwijdert.",
       "invalidImage": "Kies een PNG of JPEG van maximaal 10 MB en 64 tot 8192 pixels per zijde.",
-      "error": "De profielactie is mislukt. Probeer het opnieuw.",
+      "error": "De actie voor de aparte app is niet gelukt. Probeer het opnieuw.",
+      "openAccountAria": "{{name}} openen als aparte app",
+      "manage": "Aparte apps…",
+      "accountCopy": "Dit account heeft een eigen app. Verifieer die app en controleer de versleutelde berichten voordat je deze kopie verwijdert.",
       "presets": {
         "teal": "Blauwgroen",
         "cobalt": "Kobaltblauw",
@@ -2300,6 +2303,7 @@
       "mindroomHtmlBlocks": {
         "toolRunningFor": "Loopt al {{duration}}",
         "toolCallFailed": "Niet voltooid",
+        "toolCallNoResult": "Geen resultaat in dit antwoord",
         "toolCallsAlsoFailed": "· {{failed}} niet voltooid",
         "toolCallsRanFailed_one": "{{count}} toolaanroep uitgevoerd · {{failed}} niet voltooid",
         "toolCallsRanFailed_other": "{{count}} toolaanroepen uitgevoerd · {{failed}} niet voltooid",
@@ -2782,6 +2786,7 @@
     },
     "models": {
       "modelPicker": {
+        "selected": "Geselecteerd",
         "checkingAvailability": "Beschikbaarheid van modellen controleren…",
         "useRoomModel": "Kamermodel gebruiken",
         "currentChoiceUnknown": "Het huidige model van deze thread is nog niet bekend.",
@@ -3924,6 +3929,12 @@
     "close": "Zoeken sluiten"
   },
   "recall": {
+    "automaticNotice": "Zoeken op betekenis via {{host}} staat aan.",
+    "meaningOffer": "Zoek ook op betekenis via {{host}}",
+    "meaningDisclosure": "Verstuurt je zoekopdrachten en berichten en titels uit niet-versleutelde kamers, inclusief directe berichten.",
+    "turnMeaningOn": "Aanzetten",
+    "turnMeaningOff": "Zoeken op betekenis uitzetten",
+    "dismissMeaning": "Negeren",
     "title": "Doorzoek gedownloade geschiedenis",
     "description": "Zoeken op trefwoorden staat standaard aan. Zoek oude berichten en threadtitels in Alles vinden met de geschiedenis op dit apparaat.",
     "off": "Uit",
