@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { ConnectionsWorkspace, type ConnectionsWorkspaceProps } from '@mindroom/connections-ui';
+import {
+  ConnectionsWorkspace,
+  type ConnectionsWorkspaceProps,
+  type MatrixAccountStatus,
+} from '@mindroom/connections-ui';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { MatrixAccountStatus } from './__fixtures__/matrixAccountStatus';
 
 const path = '/api/connections/matrix-account';
 const title = 'Connect my Matrix account';

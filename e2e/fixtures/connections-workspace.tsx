@@ -2,6 +2,7 @@ import type {
   AgentDeviceHost,
   ConnectionsView,
   ConnectionsWorkspaceProps,
+  MatrixAccountStatus,
 } from '@mindroom/connections-ui';
 import { color, configClass, varsClass } from 'folds';
 import { lazy, Suspense, useState, type CSSProperties } from 'react';
@@ -9,7 +10,6 @@ import { createRoot } from 'react-dom/client';
 import 'folds/dist/style.css';
 import '@fontsource-variable/inter';
 import '../../src/index.css';
-import type { MatrixAccountStatus } from '../../src/app/connections/__fixtures__/matrixAccountStatus';
 import { darkTheme, lightTheme } from '../../src/app/theme/colors.css';
 
 const Workspace = lazy(async () => {
