@@ -11,6 +11,7 @@ import { type TFunction } from 'i18next';
 import {
   KeyboardEventHandler,
   type RefObject,
+  type ReactNode,
   useEffect,
   useId,
   useRef,
@@ -69,6 +70,7 @@ type CommandPaletteProps = {
   /** Server message search: a hook, called on every render with the typed text. */
   useMessages: UseCommandPaletteMessages;
   useRecall?: UseCommandPaletteRecall;
+  useRecallNotice?: (visible: boolean, focusField: () => void) => ReactNode;
   /** The server's user directory: a hook, called on every render with the typed text. */
   usePeople: UseCommandPalettePeople;
   /** The tab it opens on; it remembers no tab between openings. */
@@ -107,14 +109,14 @@ const messageNotes = (
   query: RecallQuery,
   recall: ReturnType<UseCommandPaletteRecall>,
   count: number,
-  complete: boolean,
+  nothingElse: boolean,
   t: TFunction
 ) => {
   if (!query.text) return [t('commandPalette.messageSearch.hint')];
   if (messages.status === 'error')
     return [t('mindroomUi.message-search.messageSearch.searchFailed')];
   const notes = [];
-  if (complete && !count && !recall?.busy)
+  if (nothingElse && !count && !recall?.busy)
     notes.push(
       query.strict
         ? t('commandPalette.messageSearch.noExact')
@@ -283,12 +285,14 @@ function PaletteTabs({ listRef, tab, tabId, panelId, onChoose }: PaletteTabsProp
 }
 
 const noRecall: UseCommandPaletteRecall = () => undefined;
+const noRecallNotice = () => undefined;
 
 export function CommandPalette({
   requestClose,
   source,
   useMessages,
   useRecall = noRecall,
+  useRecallNotice = noRecallNotice,
   usePeople,
   initialTab = 'all',
   mobileSheet = false,
@@ -320,6 +324,10 @@ export function CommandPalette({
     parsed,
     !page && (tab === 'all' || tab === 'messages' || tab === 'threads'),
     tab === 'threads'
+  );
+  const recallNotice = useRecallNotice(
+    !page && !chatStart && (tab === 'messages' || (tab === 'all' && !!searchText)),
+    () => inputRef.current?.focus()
   );
   const people = usePeople(query, !page && !parsed.strict && (tab === 'all' || tab === 'users'));
   const waited = useSettledText(query, 600) === query;
@@ -429,7 +437,8 @@ export function CommandPalette({
       getCommandPaletteSectionLimit('messages', tab),
       !cursor.interacted || (!snapshot.settled && !(messagesFirst && orders.threads?.length))
     );
-    const notes = messageNotes(messages, parsed, recall, items.length, complete, t);
+    const nothingElse = complete && !extra.some(isRelated);
+    const notes = messageNotes(messages, parsed, recall, items.length, nothingElse, t);
     if (!messagesFirst && tab === 'all' && parsed.whole && !cursor.interacted)
       messagesFirst =
         Math.max(0, ...items.map(phraseTier)) >
@@ -445,10 +454,10 @@ export function CommandPalette({
       id: 'messages',
       title: t(TAB_LABEL_KEYS.messages),
       items,
-      trailingNotes: notes.map((text, i) => ({
-        id: i ? 'messages-reason' : 'messages-note',
-        text,
-      })),
+      trailingNotes: [
+        ...notes.map((text, i) => ({ id: i ? 'messages-reason' : 'messages-note', text })),
+        ...(recallNotice ? [{ id: 'meaning-setup', text: recallNotice }] : []),
+      ],
       busy: messages.status === 'loading' || recall?.busy,
     };
     if (messagesFirst) sections.unshift(messageSection);
@@ -645,12 +654,17 @@ export function CommandPalette({
     }
 
     const plainTab = event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey;
-    if (plainTab && !event.shiftKey && (page || tab === COMMAND_PALETTE_TABS.at(-1))) {
+    if (plainTab && !event.shiftKey) {
       const dialog = event.currentTarget.closest('[role="dialog"]');
       const selector = '[data-dialog-notice-slot] button:not(:disabled)';
       const noticeButton =
-        dialog?.querySelector<HTMLButtonElement>(selector) ??
-        dialog?.parentElement?.querySelector<HTMLButtonElement>(selector);
+        tab === 'messages' && !page
+          ? resultsRef.current?.querySelector<HTMLButtonElement>(
+              '[data-note="meaning-setup"] button:not(:disabled)'
+            )
+          : (page || tab === COMMAND_PALETTE_TABS.at(-1)) &&
+            (dialog?.querySelector<HTMLButtonElement>(selector) ??
+              dialog?.parentElement?.querySelector<HTMLButtonElement>(selector));
       if (noticeButton) {
         event.preventDefault();
         event.stopPropagation?.();
