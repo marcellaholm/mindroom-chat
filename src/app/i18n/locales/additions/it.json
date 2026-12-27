@@ -2860,6 +2860,7 @@
     },
     "models": {
       "modelPicker": {
+        "selected": "Selezionato",
         "checkingAvailability": "Verifica della disponibilità dei modelli…",
         "useRoomModel": "Usa il modello della stanza",
         "currentChoiceUnknown": "Il modello attuale di questa discussione non è ancora noto.",
