@@ -399,6 +399,18 @@ export function CommandPalette({
       return [{ ...threads, items: [...threads.items, ...rows] }];
     }
     if (!getCommandPaletteSectionOrder(tab, !!searchText).includes('messages')) return sections;
+    if (tab === 'all' && ready && extra.length) {
+      const at = sections.findIndex(({ id }) => id === 'threads');
+      const threads = sections[at];
+      const limit = getCommandPaletteSectionLimit('threads', tab) - (threads?.items.length ?? 0);
+      const titles = extra.filter(({ recallRank }) => recallRank?.promoteTitle);
+      const rows = hold('threads', titles, limit, !cursor.interacted);
+      if (rows.length) {
+        for (const { id } of rows) listed.add(id);
+        if (threads) sections[at] = { ...threads, items: [...threads.items, ...rows] };
+        else sections.push({ id: 'threads', title: t(TAB_LABEL_KEYS.threads), items: rows });
+      }
+    }
     const ranked = new Map<string, ExecutableCommandPaletteItem>();
     for (const row of [...extra, ...messages.items]) {
       if (listed.has(row.id) || isRelated(row)) continue;
@@ -415,14 +427,14 @@ export function CommandPalette({
       'messages',
       [...ranked.values()].sort(compareHits),
       getCommandPaletteSectionLimit('messages', tab),
-      !cursor.interacted || !snapshot.settled
+      !cursor.interacted || (!snapshot.settled && !(messagesFirst && orders.threads?.length))
     );
     const notes = messageNotes(messages, parsed, recall, items.length, complete, t);
     if (!messagesFirst && tab === 'all' && parsed.whole && !cursor.interacted)
       messagesFirst =
         Math.max(0, ...items.map(phraseTier)) >
         Math.max(0, ...localSections.map(({ phrase }) => phrase));
-    if (searchText && complete)
+    if (searchText && (complete || messagesFirst))
       items.push({
         id: 'search-page',
         kind: 'search-page',
