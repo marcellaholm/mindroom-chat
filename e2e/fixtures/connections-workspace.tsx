@@ -28,6 +28,7 @@ const dark = params.has('dark');
 const rooms = params.get('rooms');
 const matrix = params.get('matrix');
 const matrixPath = '/api/connections/matrix-account';
+const matrixPendingPath = `${matrixPath}/pending`;
 const matrixId = '@river:willow.example';
 const disconnected: MatrixAccountStatus = {
   available: true,
@@ -70,6 +71,7 @@ const matrixStates = new Map<string, MatrixAccountStatus>([
   ],
 ]);
 let matrixStatus = matrix ? matrixStates.get(matrix) : undefined;
+let matrixBeforePending = disconnected;
 let matrixPolls = 0;
 const archive = '/api/connections/agents/archive';
 const devicePath = `${archive}/matrix-device`;
@@ -174,15 +176,17 @@ const fixtureApi = new Map<string, object>([
   ],
 ]);
 const request: ConnectionsWorkspaceProps['request'] = async (path, { method }, read) => {
-  if (path === matrixPath) {
+  if (path === matrixPath || (path === matrixPendingPath && method === 'DELETE')) {
     if (!matrixStatus) return read(new Response(null, { status: 404 }));
     if (method === 'POST') {
+      if (matrixStatus.state !== 'pending') matrixBeforePending = matrixStatus;
       matrixStatus = matrixPending;
       matrixPolls = 2;
     }
     if (method === 'GET' && matrixPolls > 0 && --matrixPolls === 0) matrixStatus = matrixConnected;
     if (method === 'DELETE') {
-      matrixStatus = disconnected;
+      if (path === matrixPath) matrixStatus = disconnected;
+      else if (matrixStatus.state === 'pending') matrixStatus = matrixBeforePending;
       matrixPolls = 0;
     }
     return read(Response.json(matrixStatus));

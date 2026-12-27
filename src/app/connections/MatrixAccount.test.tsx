@@ -8,6 +8,7 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const path = '/api/connections/matrix-account';
+const pendingPath = `${path}/pending`;
 const title = 'Connect my Matrix account';
 const accountTitle = 'Matrix account';
 const subject = '@reed:sparrow.example';
@@ -33,20 +34,30 @@ const wrongAccount = 'Sign in as @reed:sparrow.example to connect this account.'
 
 function fakeServer(initial: MatrixAccountStatus | null = disconnected) {
   let state = initial;
-  const calls: { method: string | undefined; signal: AbortSignal | null | undefined }[] = [];
+  let beforePending = disconnected;
+  const calls: {
+    route: string;
+    method: string | undefined;
+    signal: AbortSignal | null | undefined;
+  }[] = [];
   const request: ConnectionsWorkspaceProps['request'] = async (route, init, read) => {
     if (route === '/api/connections') return read(Response.json({ agents: [] }));
     if (route === '/api/connections/model-accounts') return read(Response.json({ accounts: [] }));
     if (route === '/api/connections/mcp/selection') return read(Response.json({ enabled: true }));
-    if (route !== path) throw new Error(`Unexpected fixture request: ${route}`);
     const { method, body, signal } = init;
-    calls.push({ method, signal });
+    if (route !== path && !(route === pendingPath && method === 'DELETE'))
+      throw new Error(`Unexpected fixture request: ${method} ${route}`);
+    calls.push({ route, method, signal });
     if (method === 'POST') {
       expect(body).toBe('{}');
+      if (state && state.state !== 'pending') beforePending = state;
       state = pending;
     } else {
       expect(body).toBeUndefined();
-      if (method === 'DELETE') state = disconnected;
+      if (method === 'DELETE') {
+        if (route === path) state = disconnected;
+        else if (state?.state === 'pending') state = beforePending;
+      }
     }
     return read(state ? Response.json(state) : new Response(null, { status: 404 }));
   };
@@ -137,7 +148,7 @@ it('connects, copies the pending code, polls until connected, then confirms disc
   expect(server.calls).toHaveLength(4);
   await click(dialog.getByRole('button', { name: 'Disconnect' }));
   expect(button('Connect')).toBeTruthy();
-  expect(server.calls.at(-1)?.method).toBe('DELETE');
+  expect(server.calls.at(-1)).toMatchObject({ method: 'DELETE', route: path });
 });
 
 it('can reconnect an expired sign-in and cancel it before the next poll', async () => {
@@ -148,8 +159,9 @@ it('can reconnect an expired sign-in and cancel it before the next poll', async 
   await click(button('Reconnect', accountTitle));
   await click(button('Cancel'));
   await advance(5000);
-  expect(button('Connect')).toBeTruthy();
+  expect(button('Reconnect', accountTitle)).toBeTruthy();
   expect(server.calls.map(({ method }) => method)).toEqual(['GET', 'POST', 'DELETE']);
+  expect(server.calls.at(-1)).toMatchObject({ method: 'DELETE', route: pendingPath });
 });
 
 it.each([
