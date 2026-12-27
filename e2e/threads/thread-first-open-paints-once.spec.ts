@@ -555,7 +555,7 @@ const checkFoldedColdOpen = async (page: Page, browserName: string) => {
       const cold = await open('cold');
       await page.getByRole('button', { name: /\bback\b/i }).click();
       await expect(card).toBeVisible();
-      return [cold, await open('warm')];
+      return [cold, await open('warm')] as const;
     } finally {
       gate.resolve();
       await stopScreencast?.();
