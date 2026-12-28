@@ -69,6 +69,7 @@ export interface RoomFocusScrollControllerOptions {
   latestAtTopRef?: MutableRefObject<boolean>;
   threadTargets: ThreadTargetCommands;
   pendingThreadOpenTick: number;
+  threadPlacementPending?: boolean;
   retryPagination: (opts?: RetryPaginationOptions) => void;
   roomId: string;
   /** Runs before an explicit bottom/top pin writes scrollTop (clears held virtualizer offset). */
@@ -431,13 +432,14 @@ const useThreadJumpTarget = (o: Options) => {
     threadEventIndexMapRef,
     scrollRef,
     pendingThreadOpenTick,
+    threadPlacementPending,
     threadTimelineTick,
     threadTargets,
   } = o;
   const [placingRestore, setPlacingRestore] = useState<number>();
   const pending = threadTargets.getPending();
   useLayoutEffect(() => {
-    if (!threadId) return;
+    if (!threadId || threadPlacementPending) return;
     const target = threadTargets.getPending();
     if (!target) return;
     const { requestId, eventId, restoreOffset, align } = target;
@@ -484,6 +486,7 @@ const useThreadJumpTarget = (o: Options) => {
     bottomFollow,
     cancelThreadBottomSettle,
     pendingThreadOpenTick,
+    threadPlacementPending,
     threadUserScrolled,
     scrollRef,
     scrollThreadEventIntoView,
@@ -546,7 +549,11 @@ const useBottomPinRequests = (o: Options, endMarkerOpening: () => void) => {
   useLayoutEffect(() => {
     const request = o.scrollToBottomRef.current;
     const { count, smooth } = request;
-    if (count === seenCountRef.current || o.bottomFollow?.canAutoWrite() === false)
+    if (
+      o.threadPlacementPending ||
+      count === seenCountRef.current ||
+      o.bottomFollow?.canAutoWrite() === false
+    )
       return undefined;
     if (count <= 0 || !(o.bottomFollow?.shouldApply(count) ?? true)) {
       seenCountRef.current = count;

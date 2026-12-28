@@ -54,8 +54,6 @@ type UseThreadRenderStateOpts = {
   thread: Thread | null;
   threadInitialCacheHydrated: boolean;
   threadInitialSdkLoaded?: boolean;
-  /** The open holds its first paint (`firstPaintHeld`): no rows yet, the loading state shows. */
-  threadFirstPaintHeld?: boolean;
   timelineRevision?: number;
   detachedTarget?: MatrixEvent;
   debugTraceId?: string;
@@ -211,7 +209,6 @@ export const useThreadRenderState = ({
   thread,
   threadInitialCacheHydrated,
   threadInitialSdkLoaded = false,
-  threadFirstPaintHeld = false,
   timelineRevision = 0,
   detachedTarget,
   debugTraceId,
@@ -238,7 +235,7 @@ export const useThreadRenderState = ({
   threadInitialRenderMode: ThreadInitialRenderMode;
   setSupplementalThreadEvents: (expectedThreadId: string, events: MatrixEvent[]) => void;
   resetThreadRenderState: (nextThreadId: string) => void;
-  /** The thread's rows as they show once nothing holds them, read now (no render needed). */
+  /** Read the thread’s own available history now, without waiting for a render. */
   getThreadRenderEvents: (expectedThreadId: string) => MatrixEvent[];
 } => {
   const threadEventIndexMapRef = useRef<Map<string, number>>(new Map());
@@ -489,18 +486,6 @@ export const useThreadRenderState = ({
     initialRenderMode: threadInitialRenderMode,
   } = useMemo(() => {
     void trustVersion;
-    if (threadFirstPaintHeld) {
-      return {
-        events: EMPTY_THREAD_EVENTS,
-        ownEvents: EMPTY_THREAD_EVENTS,
-        ownRows: EMPTY_THREAD_EVENTS,
-        forkPointIndex: undefined,
-        prefixLength: 0,
-        ownIndexMap: new Map<string, number>(),
-        initialRenderMode: 'loading' as const,
-      };
-    }
-
     return buildThreadEvents({
       room,
       threadId,
@@ -524,7 +509,6 @@ export const useThreadRenderState = ({
     threadId,
     threadInitialCacheHydrated,
     threadInitialSdkLoaded,
-    threadFirstPaintHeld,
     trustVersion,
   ]);
   const runs = useThreadSilentRuns(room, threadId);

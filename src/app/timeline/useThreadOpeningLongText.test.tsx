@@ -1,130 +1,70 @@
 import { MatrixEvent, type MatrixClient } from 'matrix-js-sdk';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { hydrateCachedLongText } from '../event-store/cache/attachmentRepository';
-import { clearLongTextHydrationCache, hydrateLongTextSource } from '../matrix/protocol/longText';
+import type { ThreadOpening } from '../threads/open/threadSessionTypes';
 import { useThreadOpeningLongText } from './useThreadOpeningLongText';
 
 vi.mock('../event-store/cache/attachmentRepository', async (original) => ({
   ...(await original<typeof import('../event-store/cache/attachmentRepository')>()),
-  hydrateCachedLongText: vi.fn<typeof hydrateCachedLongText>(),
+  hydrateCachedLongText: vi.fn(() => new Promise(() => undefined)),
 }));
 
-const reply = (index: number, sidecar = false) =>
-  new MatrixEvent({
-    event_id: `$${index}`,
-    room_id: '!room:example.org',
-    type: 'm.room.message',
-    content: {
-      msgtype: sidecar ? 'm.file' : 'm.text',
-      body: `Reply ${index}`,
-      ...(sidecar && {
-        url: `mxc://example.org/reply-${index}`,
-        info: { mimetype: 'application/json' },
+it('does not place provisional rows or reuse pending reads across same-thread visits', () => {
+  const mx = {} as MatrixClient;
+  const runtime = { mx } as ThreadOpening['runtime'];
+  const admit = vi.fn();
+  const paint = { deadline: Date.now() + 600, admit };
+  const rows = [
+    new MatrixEvent({
+      event_id: '$reply',
+      type: 'm.room.message',
+      content: {
+        msgtype: 'm.file',
+        body: 'Preview',
+        url: 'mxc://example.org/long',
         'io.mindroom.long_text': { version: 2, encoding: 'matrix_event_content_json' },
-      }),
-    },
-  });
-
-const rows = [
-  reply(0, true),
-  ...Array.from({ length: 11 }, (_, index) => reply(index + 1, index === 0)),
-];
-const isHidden = (row: MatrixEvent) => !['$0', '$11'].includes(row.getId() ?? '');
-const timelineSetFor = () => undefined;
-const mx = {} as MatrixClient;
-
-const setup = () => {
-  let renderer: ReactTestRenderer | undefined;
-  let held: boolean | undefined;
-  function View(props: Partial<Parameters<typeof useThreadOpeningLongText>[0]>) {
-    held = useThreadOpeningLongText({
-      visit: 'thread',
+      },
+    }),
+  ];
+  const visible = () => false;
+  const timelineSetFor = () => undefined;
+  function View({ visit, opening }: { visit: string; opening?: ThreadOpening }) {
+    const { held } = useThreadOpeningLongText({
+      visit,
+      opening,
       opensAtLatest: true,
-      hasClosedTurns: true,
-      firstPaint: { deadline: 600, wasTried: () => false },
-      rows,
       mx,
+      rows,
       timelineSetFor,
-      isHidden,
+      isHidden: visible,
       revision: '0',
-      ...props,
     });
-    return null;
+    return <div>{held ? 'held' : 'admitted'}</div>;
   }
-  return {
-    update: (props: Parameters<typeof View>[0] = {}) =>
-      act(() => {
-        if (renderer) renderer.update(<View {...props} />);
-        else renderer = create(<View {...props} />);
-      }),
-    held: () => held,
-    close: () => act(() => renderer?.unmount()),
-  };
-};
-
-const hydrate = vi.mocked(hydrateCachedLongText);
-
-describe('useThreadOpeningLongText', () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-    vi.setSystemTime(0);
-    clearLongTextHydrationCache();
-    hydrate.mockReset().mockReturnValue(new Promise(() => undefined));
+  let renderer!: ReactTestRenderer;
+  const hydrate = vi.mocked(hydrateCachedLongText);
+  act(() => {
+    renderer = create(<View visit="thread" />);
   });
-
-  afterEach(() => vi.useRealTimers());
-
-  it('prepares the visible reply below the raw-tail cutoff but not the closed break body', async () => {
-    let finish!: () => void;
-    hydrate.mockImplementation((mx, source) =>
-      new Promise<void>((resolve) => {
-        finish = resolve;
-      }).then(() => hydrateLongTextSource(source, async () => '{"body":"Whole reply"}', mx))
+  try {
+    expect(renderer.root.findByType('div').children).toEqual(['held']);
+    expect(hydrate).not.toHaveBeenCalled();
+    act(() =>
+      renderer.update(<View visit="thread" opening={{ runtime, paint, historyPending: false }} />)
     );
-    const view = setup();
-    try {
-      view.update({ rows: [] });
-      expect(view.held()).toBe(false);
-      view.update();
-      expect(view.held()).toBe(true);
-      expect(hydrate.mock.calls.map(([, source]) => source.mxcUri)).toEqual([
-        'mxc://example.org/reply-0',
-      ]);
-      await act(async () => finish());
-      expect(view.held()).toBe(false);
-      view.update({ visit: 'other', rows: [] });
-      view.update();
-      expect(view.held()).toBe(false);
-      expect(hydrate).toHaveBeenCalledTimes(1);
-    } finally {
-      view.close();
-    }
-  });
-
-  it('uses only the remaining open budget and bypasses the hold when there is another destination', () => {
-    const view = setup();
-    try {
-      vi.advanceTimersByTime(450);
-      view.update({ opensAtLatest: false });
-      expect(view.held()).toBe(false);
-      expect(hydrate).not.toHaveBeenCalled();
-      view.update({ visit: 'at-latest' });
-      expect(view.held()).toBe(true);
-      act(() => {
-        vi.advanceTimersByTime(149);
-      });
-      expect(view.held()).toBe(true);
-      view.update({ visit: 'at-latest', opensAtLatest: false });
-      expect(view.held()).toBe(false);
-      view.update({ visit: 'new' });
-      expect(view.held()).toBe(true);
-      act(() => {
-        vi.advanceTimersByTime(1);
-      });
-      expect(view.held()).toBe(false);
-    } finally {
-      view.close();
-    }
-  });
+    const signal = hydrate.mock.calls[0]?.[2];
+    expect(signal?.aborted).toBe(false);
+    act(() => renderer.update(<View visit="thread|fork" />));
+    expect(signal?.aborted).toBe(true);
+    expect(renderer.root.findByType('div').children).toEqual(['held']);
+    act(() =>
+      renderer.update(<View visit="thread|fork" opening={{ runtime, historyPending: false }} />)
+    );
+    expect(renderer.root.findByType('div').children).toEqual(['admitted']);
+    expect(hydrate).toHaveBeenCalledOnce();
+    expect(admit).not.toHaveBeenCalled();
+  } finally {
+    act(() => renderer.unmount());
+  }
 });

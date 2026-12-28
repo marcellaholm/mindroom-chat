@@ -360,7 +360,6 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
     threadId,
     threadInitialCacheHydrated: session.snapshot.open.initialCacheHydrated,
     threadInitialSdkLoaded: session.snapshot.open.sdkReady,
-    threadFirstPaintHeld: session.snapshot.open.firstPaintHeld,
     timelineRevision: session.snapshot.timelineRevision,
     detachedTarget: session.snapshot.open.detachedTarget,
     debugTraceId: threadDebugTraceId,
@@ -443,7 +442,6 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
   }, [showThreadLoadOlder, gapThread, threadEventIndexMap, threadId]);
   const threadLeadingOffset = threadLoadOlderAt === -1 ? 1 : 0;
   const initialBackwardLoading = session.snapshot.history.initialBackwardLoading;
-  const threadLeadingOffsetRef = useLatestRef(threadLeadingOffset);
 
   const visit = JSON.stringify([route.roomId, route.threadId, route.eventId, forkAt]);
   // Completing a restored place does not open the same visit at the bottom. Fork previews
@@ -1150,19 +1148,22 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
       isTurnQuietMarker(event),
     [rowHiddenIds, closedBreakKeys, ignoredUsersSet, isHiddenBeforeTurnFolds, isTurnQuietMarker]
   );
-  const preparingOpeningText = useThreadOpeningLongText({
+  const opening = session.snapshot.open.opening;
+  const { held: preparingOpening, present: presentOpening } = useThreadOpeningLongText({
     visit,
     opensAtLatest: opensAtLatest && !session.targets.getPending(),
-    hasClosedTurns: closedBreakKeys.size > 0,
-    firstPaint: session.snapshot.open.firstPaint,
+    opening: opening?.runtime === runtime ? opening : undefined,
     mx,
     rows: threadEvents,
     timelineSetFor: timelineSetForRow,
     isHidden: isOpeningRowHidden,
     revision: rowDataRevision,
   });
-  const openingRows = preparingOpeningText ? EMPTY_ROWS : threadEvents;
-  const itemCount = openingRows.length + (preparingOpeningText ? 0 : threadLeadingOffset);
+  const openingRows = preparingOpening ? EMPTY_ROWS : threadEvents;
+  const openingOffset = preparingOpening ? 0 : threadLeadingOffset;
+  const threadLeadingOffsetRef = useLatestRef(openingOffset);
+  const openingLoadOlderAt = preparingOpening ? undefined : threadLoadOlderAt;
+  const itemCount = openingRows.length + openingOffset;
 
   const canvasEnabled = canvasesEnabled(useOptionalClientConfig());
   const openCanvasId = useContext(ChatUiActionContext)?.openCanvasId;
@@ -1229,8 +1230,8 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
       attachmentSendsByAnchor: attachmentSends.byAnchor,
       pasteAttachments,
       compactLayout: env.compactLayout,
-      threadEvents,
-      threadLoadOlderAt,
+      threadEvents: openingRows,
+      threadLoadOlderAt: openingLoadOlderAt,
       continuesAfterMetadata,
       turnFolds: turnFolds.view,
       silentRuns,
@@ -1258,12 +1259,12 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
     attachmentSends.byAnchor,
     pasteAttachments,
     readingLayout,
-    threadLoadOlderAt,
+    openingLoadOlderAt,
     rowDataRevision,
     timelineSetForRow,
     showToolCalls,
     silentRuns,
-    threadEvents,
+    openingRows,
     rowHiddenIds,
     turnFolds.view,
     wrapChars,
@@ -1275,22 +1276,23 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
     latestAtTop: false,
     roomId: room.roomId,
     threadId,
-    opensAtLatest,
+    opensAtLatest: !preparingOpening && opensAtLatest,
     threadOpeningVisit: visit,
     editingRowKey: attachmentEditId
       ? (attachmentSends.anchorByTail.get(attachmentEditId) ?? attachmentEditId)
       : feature.editingEventId,
-    suspendThreadHistoryAnchor: !!focusItem?.scrollTo || !!session.targets.getPending(),
+    suspendThreadHistoryAnchor:
+      preparingOpening || !!focusItem?.scrollTo || !!session.targets.getPending(),
     foldedRowKeys: rowHiddenIds,
     closedBreakKeys,
     explicitFoldIntent: turnFolds.foldIntent,
     inlineBoundaryKey:
-      threadLoadOlderAt === undefined ? undefined : threadEvents[threadLoadOlderAt]?.getId(),
+      openingLoadOlderAt === undefined ? undefined : openingRows[openingLoadOlderAt]?.getId(),
     // Keep the control attached offscreen, even when it shares the first tile with the root.
-    pinThreadLeadingItem: threadLoadOlderAt === -1 || threadLoadOlderAt === 0,
-    minSelectableIndex: threadLeadingOffset,
-    anchorSkipLeading: threadLeadingOffset + (threadEvents[0]?.getId() === threadId ? 1 : 0),
-    canLoadOlder: showThreadLoadOlder,
+    pinThreadLeadingItem: openingLoadOlderAt === -1 || openingLoadOlderAt === 0,
+    minSelectableIndex: openingOffset,
+    anchorSkipLeading: openingOffset + (openingRows[0]?.getId() === threadId ? 1 : 0),
+    canLoadOlder: !preparingOpening && showThreadLoadOlder,
     startAligned: true,
     forceRender: forceLayoutRender,
     readerScrolledRef,
@@ -1315,8 +1317,9 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
   useTimelineRowMeasurementResets({
     virtualizer,
     events: openingRows,
+    admissionPending: preparingOpening,
     estimate: estimateSize,
-    indexOffset: threadLeadingOffset,
+    indexOffset: openingOffset,
     hiddenIds: rowHiddenIds,
     turnBreaks: turnFolds.view.breaks,
     pluginAnchors: pluginGroups?.byAnchor,
@@ -1374,6 +1377,7 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
     focusItem,
     threadTargets: session.targets,
     pendingThreadOpenTick: session.snapshot.targetRevision,
+    threadPlacementPending: preparingOpening,
     scrollThreadToEnd,
     scrollThreadEventIntoView,
     scrollToElement,
@@ -1395,10 +1399,12 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
   }, [renderTrace, renderedRows]);
   const holdFinishUntilLatest = useViewScopedFlag(visit);
   const hideOpeningThreadRows = useThreadOpeningReveal({
-    viewKey,
+    viewKey: visit,
     opensAtLatest: openingAtLatest,
     rows: openingRows,
-    indexOffset: threadLeadingOffset,
+    admissionPending: preparingOpening,
+    onPresent: presentOpening,
+    indexOffset: openingOffset,
     scrollRef,
     readerTookOver,
     beforeReveal: () => {
@@ -1688,7 +1694,7 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
     [anchorByTail, isHiddenBeforeTurnFolds, threadHiddenIds]
   );
   const minimap = useRoomTimelineMinimap({
-    threadEvents,
+    threadEvents: openingRows,
     attachmentSends,
     getRowContent,
     isHidden: isMinimapRowHidden,
@@ -1833,8 +1839,9 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
         <ThreadLoadingLines
           loadError={session.snapshot.open.loadError}
           loading={
-            preparingOpeningText ||
-            (threadEvents.length === 0 && threadInitialRenderMode === 'loading')
+            !session.snapshot.open.loadError &&
+            (preparingOpening ||
+              (threadEvents.length === 0 && threadInitialRenderMode === 'loading'))
           }
         />
       }
@@ -1886,7 +1893,7 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
         hiddenCanvasIds,
         threadId,
         threadEvents: openingRows,
-        threadLoadOlderAt,
+        threadLoadOlderAt: openingLoadOlderAt,
         continuesAfterMetadata,
         threadLoadOlderNode: showThreadLoadOlder ? (
           <ThreadLoadOlderLine

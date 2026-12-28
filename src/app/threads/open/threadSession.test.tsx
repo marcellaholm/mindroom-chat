@@ -317,7 +317,7 @@ describe('thread session opening', () => {
     const route = { roomId: fixture.runtime.room.roomId, threadId: '$a' };
     const open = renderOpen(fixture.runtime, undefined, true);
     try {
-      expect(open.session.snapshot.open.firstPaintHeld).toBe(true);
+      expect(open.session.snapshot.open.opening?.historyPending).toBe(true);
       await act(async () => undefined);
       expect(loadThreadCachedSnapshot).not.toHaveBeenCalled();
       expect(thread.initialize).not.toHaveBeenCalled();
@@ -1248,7 +1248,7 @@ describe('thread session opening', () => {
       await act(async () => undefined);
       const previous = view.session.snapshot;
       expect(fixture.thread.initialize).toHaveBeenCalledOnce();
-      expect(previous.open.firstPaintHeld).toBe(true);
+      expect(previous.open.opening?.historyPending).toBe(true);
       expect(previous.history).toMatchObject({
         initialBackwardLoading: true,
         hasMoreCachedBack: true,
@@ -1268,7 +1268,8 @@ describe('thread session opening', () => {
       const opened = view.session.snapshot;
       await act(async () => firstPage.resolve());
       for (const { open, history } of [firstRender, opened, view.session.snapshot]) {
-        expect(open).toMatchObject({ firstPaintHeld: false, loadError: false });
+        expect(open.loadError).toBe(false);
+        expect(open.opening?.historyPending).not.toBe(true);
         expect(history).toMatchObject(EMPTY_HISTORY);
         expect(history.cacheCoverage).toBeUndefined();
         expect(
@@ -1303,7 +1304,7 @@ describe('thread session opening', () => {
     expect(view.session.snapshot.open.loadError).toBe(true);
 
     const firstRender = view.rerender({ roomId: fixture.runtime.room.roomId, threadId: '$c' });
-    expect(firstRender.open).toMatchObject({ firstPaintHeld: false, loadError: false });
+    expect(firstRender.open).toMatchObject({ opening: undefined, loadError: false });
     expect(firstRender.history).toMatchObject(EMPTY_HISTORY);
     await act(async () => undefined);
   });
@@ -1383,8 +1384,10 @@ describe('thread session opening', () => {
     const view = renderOpen(fixture.runtime);
     try {
       await act(async () => undefined);
-      expect(hydrate).toHaveBeenCalledOnce();
-      expect(view.session.snapshot.open.firstPaintHeld).toBe(false);
+      expect(hydrate).not.toHaveBeenCalled();
+      act(() => view.session.snapshot.open.opening?.paint?.admit(() => false));
+      await vi.waitFor(() => expect(hydrate).toHaveBeenCalledOnce());
+      expect(view.session.snapshot.open.opening?.historyPending).toBe(false);
       expect(hydrate.mock.calls[0]?.[1].mxcUri).toBe('mxc://example.org/cached-reply');
       // Queue behind the initial post-paint worker so only a new warmup can see the repaired row.
       await act(async () => {
@@ -1397,7 +1400,7 @@ describe('thread session opening', () => {
       expect(fixture.rendered.get('$repaired')).toBe(repaired);
       await vi.waitFor(() => expect(hydrate).toHaveBeenCalledTimes(2));
       expect(hydrate.mock.calls[1]?.[1].mxcUri).toBe('mxc://example.org/repaired-reply');
-      expect(view.session.snapshot.open.firstPaintHeld).toBe(false);
+      expect(view.session.snapshot.open.opening?.historyPending).toBe(false);
     } finally {
       view.unmount();
       hydrate.mockRestore();
@@ -1941,10 +1944,10 @@ describe('thread session opening', () => {
 
       const view = renderOpen(fixture.runtime);
       try {
-        expect(view.session.snapshot.open.firstPaintHeld).toBe(true);
+        expect(view.session.snapshot.open.opening?.historyPending).toBe(true);
         await act(async () => undefined);
         // Released by terminal /relations confirmation, without waiting for the 600ms cap.
-        expect(view.session.snapshot.open.firstPaintHeld).toBe(false);
+        expect(view.session.snapshot.open.opening?.historyPending).toBe(false);
         expect(view.session.snapshot.history.backwardBoundaryConfirmed).toBe(true);
         expect(view.session.snapshot.history.hasMoreCachedBack).toBe(false);
         expect(
@@ -2009,7 +2012,7 @@ describe('thread session first paint', () => {
     const view = renderOpen(fixture.runtime);
     try {
       await act(async () => undefined);
-      expect(view.session.snapshot.open.firstPaintHeld).toBe(true);
+      expect(view.session.snapshot.open.opening?.historyPending).toBe(true);
       await act(async () => {
         Object.assign(thread, {
           events: [
@@ -2022,7 +2025,7 @@ describe('thread session first paint', () => {
         firstPage.resolve();
       });
       await act(async () => undefined);
-      expect(view.session.snapshot.open.firstPaintHeld).toBe(false);
+      expect(view.session.snapshot.open.opening?.historyPending).toBe(false);
     } finally {
       view.unmount();
       firstPage.resolve();
@@ -2034,7 +2037,7 @@ describe('thread session first paint', () => {
     const fixture = openFixture();
     Object.assign(fixture.runtime.room.getThread('$a')!, { length: 1 });
     const view = renderOpen(fixture.runtime);
-    expect(view.session.snapshot.open.firstPaintHeld).toBe(false);
+    expect(view.session.snapshot.open.opening?.historyPending).toBe(false);
     view.unmount();
   });
 
@@ -2048,15 +2051,15 @@ describe('thread session first paint', () => {
     });
     const view = renderOpen(fixture.runtime);
     try {
-      expect(view.session.snapshot.open.firstPaintHeld).toBe(true);
+      expect(view.session.snapshot.open.opening?.historyPending).toBe(true);
       act(() => {
         vi.advanceTimersByTime(599);
       });
-      expect(view.session.snapshot.open.firstPaintHeld).toBe(true);
+      expect(view.session.snapshot.open.opening?.historyPending).toBe(true);
       act(() => {
         vi.advanceTimersByTime(1);
       });
-      expect(view.session.snapshot.open.firstPaintHeld).toBe(false);
+      expect(view.session.snapshot.open.opening?.historyPending).toBe(false);
       expect(view.session.snapshot.history).toMatchObject({
         initialBackwardLoading: true,
         loadError: false,

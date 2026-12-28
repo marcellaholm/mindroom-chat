@@ -129,7 +129,8 @@ export const warmThreadContentCache = async (
   mx: MatrixClient,
   rows: readonly MatrixEvent[],
   timelineSet: Pick<EventTimelineSet, 'relations'> | undefined,
-  signal: AbortSignal
+  signal: AbortSignal,
+  skipLongText?: (source: LongTextSource) => boolean
 ): Promise<void> => {
   function* coldLoads() {
     const canvasPages = new Set<string>();
@@ -147,7 +148,7 @@ export const warmThreadContentCache = async (
         const key = getLongTextSourceIdentity(source);
         if (!longTexts.has(key)) {
           longTexts.add(key);
-          if (isColdLongTextSource(source, mx)) {
+          if (isColdLongTextSource(source, mx) && !skipLongText?.(source)) {
             yield () => hydrateCachedLongText(mx, { ...source, owner: readOwner() }, signal);
           }
         }
@@ -207,60 +208,31 @@ export const createThreadContentWarmup = (
   };
 };
 
-/**
- * Holds an open's first paint until the tail `readTail` gives, read again after each load, has
- * no long text left that is neither cached nor tried, or until the cap has passed since the open.
- * A gate made without `held` is open from the start.
- */
-export const createThreadFirstPaintGate = ({
-  held,
-  mx,
-  readTail,
-  onRelease,
-  deadline = Date.now() + THREAD_FIRST_PAINT_CAP_MS,
-}: {
-  held: boolean;
-  mx: MatrixClient;
-  readTail: () => LongTextSource[];
-  onRelease: () => void;
-  deadline?: number;
-}) => {
-  let open = !held;
-  let loading = false;
-  const tried = new Set<string>();
-  const release = () => {
-    if (open) return;
-    open = true;
-    clearTimeout(timer);
-    onRelease();
-  };
-  const timer = held ? setTimeout(release, Math.max(0, deadline - Date.now())) : undefined;
-  const loadTail = async () => {
-    while (!open) {
-      const cold = readTail().filter((source) => {
-        const key = getLongTextSourceIdentity(source);
-        if (tried.has(key) || !isColdLongTextSource(source, mx)) return false;
-        tried.add(key);
-        return true;
-      });
-      if (cold.length === 0) return;
-      // eslint-disable-next-line no-await-in-loop
-      await Promise.all(cold.map((source) => hydrateCachedLongText(mx, source)));
-    }
-  };
+/** Read each new projected source once per visit, until the viewport presents its rows. */
+export const createThreadFirstPaintGate = (mx: MatrixClient, onProgress: () => void) => {
+  const controller = new AbortController();
+  const attempts = new Map<string, 'pending' | 'done'>();
   return {
-    held,
-    wasTried: (source: LongTextSource) => tried.has(getLongTextSourceIdentity(source)),
-    isOpen: () => open,
-    /** The view has every reply: load its tail, then paint. A call while loading reads it again. */
-    ready: () => {
-      if (open || loading) return;
-      loading = true;
-      void loadTail().then(release, release);
+    holds: (tail: LongTextSource[]) =>
+      tail.some(
+        (source) =>
+          attempts.get(getLongTextSourceIdentity(source)) !== 'done' &&
+          isColdLongTextSource(source, mx)
+      ),
+    prepare: (tail: LongTextSource[]) => {
+      for (const source of tail) {
+        const key = getLongTextSourceIdentity(source);
+        if (attempts.has(key) || !isColdLongTextSource(source, mx)) continue;
+        attempts.set(key, 'pending');
+        const finish = () => {
+          if (controller.signal.aborted) return;
+          attempts.set(key, 'done');
+          onProgress();
+        };
+        void hydrateCachedLongText(mx, source, controller.signal).then(finish, finish);
+      }
     },
-    cancel: () => {
-      open = true;
-      clearTimeout(timer);
-    },
+    wasTried: (source: LongTextSource) => attempts.has(getLongTextSourceIdentity(source)),
+    cancel: () => controller.abort(),
   };
 };

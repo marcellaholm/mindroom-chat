@@ -20,10 +20,14 @@ export type PendingThreadTarget = Readonly<{
   align?: 'start';
   attempts: number;
 }>;
-/** The viewport uses the same deadline and does not block again on a tried raw-tail sidecar. */
-export type ThreadFirstPaint = Readonly<{
-  deadline: number;
-  wasTried: (source: LongTextSource) => boolean;
+/** History and the projected viewport tail share the same opening deadline. */
+export type ThreadOpening = Readonly<{
+  runtime: ThreadOpenRuntime;
+  historyPending: boolean;
+  paint?: Readonly<{
+    deadline: number;
+    admit: (wasTried: (source: LongTextSource) => boolean) => void;
+  }>;
 }>;
 export type ThreadSessionSnapshot = Readonly<{
   route: ThreadRoute;
@@ -33,9 +37,7 @@ export type ThreadSessionSnapshot = Readonly<{
     sdkReady: boolean;
     /** The initial cache lookup and SDK opening work, including the latest refresh, are done. */
     settled: boolean;
-    /** The first paint waits for the replies the open's first rows would leave out. */
-    firstPaintHeld: boolean;
-    firstPaint?: ThreadFirstPaint;
+    opening?: ThreadOpening;
     editResetEpoch: number;
     /** A verified permalink row, not evidence of loaded thread history. */
     detachedTarget?: MatrixEvent;
@@ -73,7 +75,7 @@ export type ThreadTargetCommands = {
 export type ThreadRenderPort = {
   reset(threadId: string): void;
   append(threadId: string, events: MatrixEvent[]): void;
-  /** The rows the timeline shows for the thread once its first paint is let through. */
+  /** The thread’s own available history, before viewport projection. */
   getEvents(threadId: string): MatrixEvent[];
 };
 export type InitialThreadPlace = { eventId: string; offset: number; finish: () => void };

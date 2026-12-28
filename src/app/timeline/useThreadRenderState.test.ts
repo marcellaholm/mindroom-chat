@@ -7,7 +7,6 @@ import {
   EventTimelineSet,
   EventType,
   KnownMembership,
-  type MatrixClient,
   MatrixEvent,
   MatrixEventEvent,
   Room,
@@ -18,16 +17,7 @@ import {
 import { act, create, ReactTestRenderer } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { useThreadRenderState } from './useThreadRenderState';
-import {
-  createThreadFirstPaintGate,
-  getTailLongTextSources,
-} from '../threads/open/threadOpenFirstPaint';
-import { hydrateCachedLongText } from '../event-store/cache/attachmentRepository';
-
-vi.mock('../event-store/cache/attachmentRepository', async (original) => ({
-  ...(await original<typeof import('../event-store/cache/attachmentRepository')>()),
-  hydrateCachedLongText: vi.fn(async () => ({})),
-}));
+import { getTailLongTextSources } from '../threads/open/threadOpenFirstPaint';
 
 const makeMessageEvent = (
   eventId: string,
@@ -163,7 +153,6 @@ type HarnessProps = {
   threadId: string;
   thread: Thread | null;
   threadInitialCacheHydrated: boolean;
-  threadFirstPaintHeld?: boolean;
   prefixEvents?: MatrixEvent[];
   forkAt?: string;
   onRender: (snapshot: HookSnapshot) => void;
@@ -419,33 +408,6 @@ describe('useThreadRenderState', () => {
     renderer.unmount();
   });
 
-  it('shows no rows, only the loading state, while the open holds its first paint', () => {
-    const rootEvent = makeMessageEvent('$root', 1);
-    const replyEvent = makeMessageEvent('$reply', 2);
-    const room = makeRoom(rootEvent);
-    const props = {
-      room,
-      roomTimelineSet: makeTimelineSet(),
-      threadTimelineSet: undefined,
-      threadId: '$root',
-      thread: null,
-      threadInitialCacheHydrated: false,
-      threadFirstPaintHeld: true,
-    };
-    const { getSnapshot, update, renderer } = renderHookHarness(props);
-    act(() => {
-      getSnapshot().setSupplementalThreadEvents('$root', [replyEvent]);
-    });
-    expect(getSnapshot().threadInitialRenderMode).toBe('loading');
-    expect(getSnapshot().threadEvents).toEqual([]);
-
-    update({ ...props, threadFirstPaintHeld: false });
-    expect(getSnapshot().threadInitialRenderMode).toBe('cached');
-    expect(getSnapshot().threadEvents).toEqual([replyEvent]);
-
-    renderer.unmount();
-  });
-
   it('keeps the richer fallback event when live thread hydration brings a stale duplicate', () => {
     const rootEvent = makeMessageEvent('$root', 1);
     const staleLiveReply = makeMessageEvent('$reply', 2);
@@ -572,15 +534,12 @@ describe('useThreadRenderState', () => {
       threadId: '$root',
       thread,
       threadInitialCacheHydrated: false,
-      threadFirstPaintHeld: true,
     });
     act(() => {
       getSnapshot().setSupplementalThreadEvents('$root', [cachedReply]);
     });
 
-    // Held, no rows show; the first paint reads the rows the release will show.
-    expect(getSnapshot().threadEvents).toEqual([]);
-    const rows = getSnapshot().getThreadRenderEvents('$root');
+    const rows = getSnapshot().threadEvents;
     expect(rows[1]).toBe(cachedReply);
     expect(getTailLongTextSources(rows, undefined).map((tail) => tail.mxcUri)).toEqual([
       'mxc://example.org/shown',
@@ -589,7 +548,7 @@ describe('useThreadRenderState', () => {
     renderer.unmount();
   });
 
-  it('reads a thread model made after the last render, so the gate awaits its reply', async () => {
+  it('reads available history from a thread model made after the last render', () => {
     const rootEvent = makeMessageEvent('$root', 1);
     const longReply = new MatrixEvent({
       content: {
@@ -615,26 +574,10 @@ describe('useThreadRenderState', () => {
       threadId: '$root',
       thread: null,
       threadInitialCacheHydrated: false,
-      threadFirstPaintHeld: true,
     });
     // The open's bootstrap makes the SDK thread, with the reply, before React renders again.
     model = makeThread(rootEvent, [longReply]);
-    vi.mocked(hydrateCachedLongText).mockReturnValueOnce(new Promise(() => undefined));
-    const onRelease = vi.fn();
-    const gate = createThreadFirstPaintGate({
-      held: true,
-      mx: {} as MatrixClient,
-      readTail: () =>
-        getTailLongTextSources(getSnapshot().getThreadRenderEvents('$root'), undefined),
-      onRelease,
-    });
-    gate.ready();
-    for (let tick = 0; tick < 5; tick += 1) await Promise.resolve();
-    expect(vi.mocked(hydrateCachedLongText).mock.calls[0]?.[1].mxcUri).toBe(
-      'mxc://example.org/long'
-    );
-    expect(onRelease).not.toHaveBeenCalled();
-    gate.cancel();
+    expect(getSnapshot().getThreadRenderEvents('$root')).toEqual([rootEvent, longReply]);
     renderer.unmount();
   });
 

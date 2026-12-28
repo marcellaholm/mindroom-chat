@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { useLayoutEffect, useMemo } from 'react';
+import { useCallback, useLayoutEffect, useMemo } from 'react';
 import {
   ClientEvent,
   ConnectionError,
@@ -24,6 +24,8 @@ import { useThreadGapRecovery, type ThreadGapRecoveryOptions } from './useThread
 import { useThreadSession } from './useThreadSession';
 import { useThreadTimelineState } from '../../timeline/useThreadTimelineState';
 import { useThreadOpeningLongText } from '../../timeline/useThreadOpeningLongText';
+import { useThreadTurnFolds } from '../../timeline/useThreadTurnFolds';
+import { useThreadOpeningReveal } from '../../timeline/useThreadOpeningReveal';
 import { showThreadLoadOlderMessages } from '../../timeline/roomTimelineWindowController';
 import { useRoomLiveRenderController } from '../../timeline/roomLiveRenderController';
 import type { ThreadOpenRuntime } from './threadSessionTypes';
@@ -103,7 +105,21 @@ type OpenWorkOptions = {
   deferWork?: boolean;
   readGestureGeneration?: () => number;
   subscribeRoomRecovery?: ThreadOpenRuntime['subscribeRoomRecovery'];
+  foldTurns?: boolean;
+  waitForPlacement?: boolean;
 };
+const skipNoRows = () => false;
+const noPinnedRows = new Set<string>();
+const getContent = (row: MatrixEvent) => row.getContent();
+const placed = {
+  current: {
+    scrollTop: 0,
+    scrollHeight: 0,
+    clientHeight: 0,
+    querySelector: () => ({}),
+  } as unknown as HTMLElement,
+};
+const unplaced = { current: null };
 
 const useRenderedThreadSession = ({
   mx,
@@ -115,6 +131,8 @@ const useRenderedThreadSession = ({
   deferWork,
   readGestureGeneration,
   subscribeRoomRecovery,
+  foldTurns,
+  waitForPlacement,
 }: Pick<ThreadOpenRuntime, 'mx' | 'room'> &
   OpenWorkOptions & {
     threadId: string;
@@ -132,7 +150,6 @@ const useRenderedThreadSession = ({
     threadId,
     threadInitialCacheHydrated: session.snapshot.open.initialCacheHydrated,
     threadInitialSdkLoaded: session.snapshot.open.sdkReady,
-    threadFirstPaintHeld: session.snapshot.open.firstPaintHeld,
     timelineRevision: session.snapshot.timelineRevision,
     detachedTarget: session.snapshot.open.detachedTarget,
   });
@@ -171,7 +188,51 @@ const useRenderedThreadSession = ({
     () => session.commands.startOpen(runtime, deferWork),
     [session.commands, runtime, threadId, eventId, deferWork]
   );
-  return { route, session, timeline, runtime };
+  const timelineSet = timeline.threadTimelineSet ?? room.getUnfilteredTimelineSet();
+  const timelineSetFor = useCallback(() => timelineSet, [timelineSet]);
+  const { view } = useThreadTurnFolds({
+    room,
+    threadId: foldTurns ? threadId : undefined,
+    events: timeline.threadEvents,
+    viewerId: mx.getUserId() ?? undefined,
+    getContent,
+    timelineSet,
+    isSkipped: skipNoRows,
+    isQuietMarker: skipNoRows,
+    pinnedIds: noPinnedRows,
+    backgroundState: undefined,
+  });
+  const isHidden = useCallback(
+    (row: MatrixEvent) => {
+      const id = row.getId() ?? '';
+      return view.hiddenIds.has(id) || view.breaks.get(id)?.open === false;
+    },
+    [view]
+  );
+  const visit = JSON.stringify([room.roomId, threadId, eventId]);
+  const opensAtLatest = !eventId && !threadId.startsWith('~');
+  const opening = session.snapshot.open.opening;
+  const { held, present } = useThreadOpeningLongText({
+    visit,
+    opensAtLatest,
+    opening: opening?.runtime === runtime ? opening : undefined,
+    mx,
+    rows: timeline.threadEvents,
+    timelineSetFor,
+    isHidden,
+    revision: String(session.snapshot.timelineRevision),
+  });
+  const hidden = useThreadOpeningReveal({
+    viewKey: visit,
+    opensAtLatest,
+    rows: held ? [] : timeline.threadEvents,
+    admissionPending: held,
+    onPresent: present,
+    scrollRef: waitForPlacement ? unplaced : placed,
+    readerTookOver: skipNoRows,
+  });
+  const rows = hidden ? [] : timeline.threadEvents.filter((row) => !isHidden(row));
+  return { route, session, timeline, runtime, rows, held };
 };
 
 const renderBodies = (events: MatrixEvent[]) =>
@@ -189,6 +250,7 @@ const mountThreadSession = async ({
   room,
   eventId,
   recoveryEngine,
+  waitForPlacement: startUnplaced,
   ...workOptions
 }: {
   mx: ReturnType<typeof createClient>;
@@ -199,14 +261,23 @@ const mountThreadSession = async ({
   let renderer!: ReactTestRenderer;
   let paginateBack!: () => Promise<void>;
   let firstTargetIndex: number | undefined | null = null;
-  function Harness({ threadId, eventId }: { threadId: string; eventId?: string }) {
-    const { route, session, timeline, runtime } = useRenderedThreadSession({
+  function Harness({
+    threadId,
+    eventId,
+    waitForPlacement,
+  }: {
+    threadId: string;
+    eventId?: string;
+    waitForPlacement?: boolean;
+  }) {
+    const { route, session, timeline, runtime, rows, held } = useRenderedThreadSession({
       mx,
       room,
       threadId,
       eventId,
       publishSyncGapRecovery: true,
       ...workOptions,
+      waitForPlacement,
       subscribeRoomRecovery: recoveryEngine?.subscribeRoomRecovery,
     });
     const { history } = session.snapshot;
@@ -262,7 +333,7 @@ const mountThreadSession = async ({
         data-open-settled={session.snapshot.open.settled}
         data-target-revision={session.snapshot.targetRevision}
         data-sdk-ready={session.snapshot.open.sdkReady}
-        data-first-paint-held={session.snapshot.open.firstPaintHeld}
+        data-first-paint-held={held}
         data-tail-loaded={session.snapshot.history.tailLoaded}
         data-sync-gap={session.snapshot.history.cacheCoverage?.hasSyncGap}
         data-backward-boundary-confirmed={session.snapshot.history.backwardBoundaryConfirmed}
@@ -284,12 +355,14 @@ const mountThreadSession = async ({
             getLoadedEvents={() => timeline.ownThreadEvents}
           />
         )}
-        {renderBodies(timeline.threadEvents)}
+        {renderBodies(rows)}
       </div>
     );
   }
   await act(async () => {
-    renderer = create(<Harness threadId="$root" eventId={eventId} />);
+    renderer = create(
+      <Harness threadId="$root" eventId={eventId} waitForPlacement={startUnplaced} />
+    );
   });
   return {
     bodies: () => readBodies(renderer),
@@ -309,6 +382,8 @@ const mountThreadSession = async ({
     canRetryLoad: () => renderer.root.findByType('div').props['data-retryable-load-error'] === true,
     showsOlder: () => renderer.root.findByType('div').props['data-show-older'] === true,
     paginateBack: () => paginateBack(),
+    finishPlacement: () =>
+      act(() => renderer.update(<Harness threadId="$root" eventId={eventId} />)),
     switchTo: (threadId: string, targetId = eventId) =>
       act(() => renderer.update(<Harness threadId={threadId} eventId={targetId} />)),
     unmount: rendererCleanup.track(renderer),
@@ -653,7 +728,7 @@ it.each(['mounted', 'pending'] as const)(
   }
 );
 
-it('keeps a fresh open deferred but commits a same-thread reset before returning to the browser', async () => {
+it('binds the visit and resets same-thread rows before returning to the browser', async () => {
   const { mx, room } = makeReaderRoom();
   const sdkReply = threadMessage(room.roomId, '$sdk', 2, { threadId: '$root' });
   const cacheReply = threadMessage(room.roomId, '$cache', 3, { threadId: '$root' });
@@ -669,7 +744,7 @@ it('keeps a fresh open deferred but commits a same-thread reset before returning
   let renderer!: SyncRenderer;
   let append!: ThreadOpenRuntime['render']['append'];
   function Harness({ eventId }: { eventId?: string }) {
-    const { session, timeline } = useRenderedThreadSession({
+    const { session, timeline, rows } = useRenderedThreadSession({
       mx,
       room,
       threadId: '$root',
@@ -679,11 +754,7 @@ it('keeps a fresh open deferred but commits a same-thread reset before returning
     useLayoutEffect(() => {
       append = timeline.setSupplementalThreadEvents;
     }, [timeline.setSupplementalThreadEvents]);
-    return (
-      <div data-reset={session.snapshot.open.editResetEpoch}>
-        {renderBodies(timeline.threadEvents)}
-      </div>
-    );
+    return <div data-reset={session.snapshot.open.editResetEpoch}>{renderBodies(rows)}</div>;
   }
   const resetEpoch = () => renderer.root.findByType('div').props['data-reset'];
   await act(async () => {
@@ -691,8 +762,8 @@ it('keeps a fresh open deferred but commits a same-thread reset before returning
     renderer = create(target) as SyncRenderer;
     rendererCleanup.track(renderer);
     renderer.unstable_flushSync(() => renderer.update(target));
-    // The urgent mount has committed, but its fresh-open transition has not.
-    expect(resetEpoch()).toBe(0);
+    // Even a fresh visit binds before placement can use its rows.
+    expect(resetEpoch()).toBe(1);
   });
   expect(resetEpoch()).toBe(1);
   await act(async () => append('$root', [cacheReply]));
@@ -700,10 +771,11 @@ it('keeps a fresh open deferred but commits a same-thread reset before returning
 
   await act(async () => {
     renderer.unstable_flushSync(() => renderer.update(<Harness />));
-    // Check before act drains the transition or another browser task could measure the old DOM.
-    expect(readBodies(renderer)).toEqual(['Placeholder root', '$sdk']);
+    // Check before another browser task could measure the old DOM.
+    expect(readBodies(renderer)).toEqual([]);
     expect(resetEpoch()).toBe(2);
   });
+  await waitForView(() => expect(readBodies(renderer)).toEqual(['Placeholder root', '$sdk']));
 });
 
 const mockCursorConversion = (mx: ReturnType<typeof createClient>, held = true) => {
@@ -1879,7 +1951,7 @@ it.each(['reply', 'root', 'first-page-reply', 'pending-bootstrap'] as const)(
     let sdkReady = false;
     let cacheHydrated = false;
     function Harness() {
-      const { session, timeline } = useRenderedThreadSession({
+      const { session, rows } = useRenderedThreadSession({
         mx,
         room,
         threadId: '$root',
@@ -1888,7 +1960,7 @@ it.each(['reply', 'root', 'first-page-reply', 'pending-bootstrap'] as const)(
       });
       sdkReady = session.snapshot.open.sdkReady;
       cacheHydrated = session.snapshot.open.initialCacheHydrated;
-      return <>{renderBodies(timeline.threadEvents)}</>;
+      return <>{renderBodies(rows)}</>;
     }
     try {
       await act(async () => {
@@ -2060,7 +2132,11 @@ describe('the first paint of a thread', () => {
     ]);
   };
 
-  const openFoldedSeed = async (foldedCount: number, sdkHasFoldedTurn = false) => {
+  const openFoldedSeed = async (
+    foldedCount: number,
+    sdkHasFoldedTurn = false,
+    deferWork = true
+  ) => {
     const { mx, room, sidecar, source } = setup('seed');
     const folded = Array.from({ length: foldedCount }, (_, index) =>
       threadMessage(room.roomId, `$folded-${index}`, 4 + index, {
@@ -2068,13 +2144,17 @@ describe('the first paint of a thread', () => {
         sender: '@mindroom_dev:example.org',
       })
     );
-    const question = sdkHasFoldedTurn
-      ? threadMessage(room.roomId, '$question', 3.5, { threadId: '$root' })
-      : undefined;
+    const hiddenUri = 'mxc://example.org/hidden';
+    Object.assign(folded.at(-2)!.getContent(), { ...source.previewContent, url: hiddenUri });
+    const hiddenDownload = deferred<Record<string, unknown>>();
+    vi.mocked(hydrateCachedLongText).mockImplementation((_, next) =>
+      next.mxcUri === hiddenUri ? hiddenDownload.promise : sidecar.promise
+    );
+    const question = threadMessage(room.roomId, '$question', 3.5, { threadId: '$root' });
     const latest = threadMessage(room.roomId, '$latest', foldedCount + 4, { threadId: '$root' });
     saveThreadOpenSeedSnapshot(room, '$root', [
       ...getThreadOpenSeedSnapshot(room, '$root'),
-      ...(question ? [question] : []),
+      question,
       ...folded,
       latest,
     ]);
@@ -2082,10 +2162,10 @@ describe('the first paint of a thread', () => {
     const thread = room.createThread('$root', room.findEventById('$root'), [], false, true);
     thread.initialEventsFetched = true;
     thread.serverThreadSummary = {
-      count: foldedCount + (question ? 4 : 3),
+      count: foldedCount + 4,
       latest_event: latest.event as IEvent,
     };
-    const sdkReplies = question ? [question, ...folded, latest] : [latest];
+    const sdkReplies = sdkHasFoldedTurn ? [question, ...folded, latest] : [latest];
     thread.timelineSet.addEventsToTimeline(
       sdkReplies.toReversed(),
       true,
@@ -2097,54 +2177,33 @@ describe('the first paint of a thread', () => {
     expect(thread.events.map((row) => row.getId())).not.toContain('$reply-2');
     expect(threadSeedHasGap(room, '$root', [])).toBe(!sdkHasFoldedTurn);
     expect(threadSeedHasGap(room, '$root', getThreadOpenSeedSnapshot(room, '$root'))).toBe(false);
-    const foldedIds = new Set(folded.map((row) => row.getId()));
-    const isHidden = (row: MatrixEvent) => foldedIds.has(row.getId());
-    const timelineSetFor = () => thread.timelineSet;
-    function View() {
-      const { session, timeline } = useRenderedThreadSession({
-        mx,
-        room,
-        threadId: '$root',
-        deferWork: true,
-      });
-      const rows = timeline.threadEvents;
-      const held = useThreadOpeningLongText({
-        visit: '$root',
-        opensAtLatest: true,
-        hasClosedTurns: rows.some(isHidden),
-        firstPaint: session.snapshot.open.firstPaint,
-        mx,
-        rows,
-        timelineSetFor,
-        isHidden,
-        revision: String(session.snapshot.timelineRevision),
-      });
-      return <>{!held && renderBodies(rows.filter((row) => !isHidden(row)))}</>;
-    }
-    let renderer!: ReactTestRenderer;
-    await act(async () => {
-      renderer = create(<View />);
-    });
-    rendererCleanup.track(renderer);
-    return { bodies: () => readBodies(renderer), mx, sidecar, source };
+    const view = await mountThreadSession({ mx, room, deferWork, foldTurns: true });
+    return { ...view, mx, sidecar, source, hiddenDownload };
   };
 
   it.each([
-    { foldedCount: 11, sdkHasFoldedTurn: false, slice: 'short' },
-    { foldedCount: 18, sdkHasFoldedTurn: true, slice: '20+ replies' },
+    { foldedCount: 11, sdkHasFoldedTurn: false, deferWork: false, slice: 'short' },
+    { foldedCount: 18, sdkHasFoldedTurn: true, deferWork: true, slice: '20+ replies' },
   ])(
-    'checks the folded seed before painting a click open with a $slice SDK slice',
-    async ({ foldedCount, sdkHasFoldedTurn }) => {
+    'waits only for the visible sidecar when opening with a $slice SDK slice',
+    async ({ foldedCount, sdkHasFoldedTurn, deferWork }) => {
       vi.useFakeTimers();
       deferUntilAfterFrame();
-      const { bodies, mx, sidecar, source } = await openFoldedSeed(foldedCount, sdkHasFoldedTurn);
-      expect(bodies()).toEqual([]);
-      expect(hydrateCachedLongText).not.toHaveBeenCalled();
-      await tick(17);
+      const { bodies, mx, sidecar, source } = await openFoldedSeed(
+        foldedCount,
+        sdkHasFoldedTurn,
+        deferWork
+      );
+      if (deferWork) {
+        expect(bodies()).toEqual([]);
+        expect(hydrateCachedLongText).not.toHaveBeenCalled();
+        await tick(17);
+      }
       expect(bodies()).toEqual([]);
       expect(hydrateCachedLongText).toHaveBeenCalledExactlyOnceWith(
         mx,
-        expect.objectContaining({ mxcUri: source.mxcUri })
+        expect.objectContaining({ mxcUri: source.mxcUri }),
+        expect.any(AbortSignal)
       );
       await act(async () => {
         sidecar.resolve(
@@ -2155,22 +2214,30 @@ describe('the first paint of a thread', () => {
         'Root $root',
         'Reply 2',
         'Reply 3',
-        ...(sdkHasFoldedTurn ? ['$question'] : []),
+        '$question',
+        `$folded-${foldedCount - 1}`,
         '$latest',
       ]);
     }
   );
 
-  it('paints a folded thread without a second blocking load when the raw tail failed', async () => {
+  it('paints the folded thread promptly when the visible sidecar fails', async () => {
     vi.useFakeTimers();
     deferUntilAfterFrame();
-    const { bodies, sidecar, source } = await openFoldedSeed(2);
+    const { bodies, sidecar, source } = await openFoldedSeed(3);
     await tick(17);
     expect(bodies()).toEqual([]);
     expect(hydrateCachedLongText).toHaveBeenCalledTimes(1);
     // The real hydration resolves to the preview when the download or validation fails.
     await act(async () => sidecar.resolve(source.previewContent));
-    expect(bodies()).toEqual(['Root $root', 'Reply 2', 'Reply 3', '$latest']);
+    expect(bodies()).toEqual([
+      'Root $root',
+      'Reply 2',
+      'Reply 3',
+      '$question',
+      '$folded-2',
+      '$latest',
+    ]);
     expect(hydrateCachedLongText).toHaveBeenCalledTimes(1);
   });
 
@@ -2190,6 +2257,53 @@ describe('the first paint of a thread', () => {
     addPrewarmedReply(room);
     await tick(1);
     expect(view.bodies()).toEqual(['Root $root', 'Prewarmed', 'Reply 2', 'Reply 3']);
+  });
+
+  it('checks a visible cache revision after a warm projection but never hides presented rows', async () => {
+    const { mx, room, source } = setup('seed');
+    const cache = deferred<Awaited<ReturnType<typeof loadThreadCachedSnapshot>>>();
+    vi.mocked(loadThreadCachedSnapshot).mockReturnValue(cache.promise);
+    await hydrateLongTextSource(source, async () => '{"body":"Full reply"}', mx);
+    const view = await mountThreadSession({ mx, room, waitForPlacement: true });
+    expect(view.firstPaintHeld()).toBe(false);
+    expect(view.bodies()).toEqual([]); // Admitted for placement, not presented.
+    const late = threadMessage(room.roomId, '$from-cache', 4, { threadId: '$root' });
+    Object.assign(late.getContent(), {
+      ...source.previewContent,
+      body: 'From cache',
+      url: 'mxc://example.org/late',
+    });
+    const lateDownload = deferred<Record<string, unknown>>();
+    vi.mocked(hydrateCachedLongText).mockReturnValue(lateDownload.promise);
+    await act(async () =>
+      cache.resolve({
+        events: [late],
+        cachedPage: { events: [late.event], hasMoreBefore: true, tailLoaded: true },
+      } as Awaited<ReturnType<typeof loadThreadCachedSnapshot>>)
+    );
+    await waitForView(() => expect(view.firstPaintHeld()).toBe(true));
+    expect(vi.mocked(hydrateCachedLongText).mock.calls.map(([, next]) => next.mxcUri)).toEqual([
+      'mxc://example.org/late',
+    ]);
+    view.finishPlacement();
+    expect(view.bodies()).toEqual([]);
+    await act(async () => lateDownload.resolve(late.getContent()));
+    expect(view.bodies()).toEqual(['Root $root', 'Reply 2', 'Reply 3', 'From cache']);
+    const next = threadMessage(room.roomId, '$live', 5, { threadId: '$root' });
+    Object.assign(next.getContent(), {
+      ...source.previewContent,
+      body: 'Live',
+      url: 'mxc://example.org/live',
+    });
+    expect(view.firstPaintHeld()).toBe(false);
+    // A new cold revision no longer blocks placement once the previous rows actually painted.
+    act(() => {
+      room.emit(RoomEvent.Timeline, next, room, false, false, {
+        timeline: room.getLiveTimeline(),
+        liveEvent: true,
+      });
+    });
+    expect(view.bodies()).toEqual(['Root $root', 'Reply 2', 'Reply 3', 'From cache', 'Live']);
   });
 
   it('holds the paint until the relations page is in and its long reply has loaded', async () => {
@@ -2235,7 +2349,8 @@ describe('the first paint of a thread', () => {
         expect.objectContaining({
           mxcUri: 'mxc://example.org/long',
           owner: expect.objectContaining({ revisionId: mode === 'sdk' ? '$edit' : '' }),
-        })
+        }),
+        expect.any(AbortSignal)
       );
       expect(view.bodies()).toEqual([]);
       await act(async () => finishSidecar());

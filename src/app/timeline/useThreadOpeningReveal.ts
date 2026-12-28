@@ -16,6 +16,8 @@ type ThreadOpeningRevealOptions = {
   opensAtLatest: boolean;
   /** The rows of the thread's virtual list. */
   rows: readonly MatrixEvent[];
+  admissionPending?: boolean;
+  onPresent?: () => void;
   /** Leading non-event virtual items before the thread's rows. */
   indexOffset?: number;
   scrollRef: RefObject<HTMLElement | null>;
@@ -46,6 +48,8 @@ export const useThreadOpeningReveal = ({
   trace,
   opensAtLatest,
   rows,
+  admissionPending = false,
+  onPresent,
   indexOffset = 0,
   scrollRef,
   readerTookOver,
@@ -77,7 +81,19 @@ export const useThreadOpeningReveal = ({
     [revealed, rows]
   );
   useLayoutEffect(() => {
-    if (revealed || didReveal.current.value || rows.length === 0) return;
+    if (admissionPending) {
+      // A new projected tail can invalidate placement before the reveal commits.
+      if (revealed && didReveal.current.value) {
+        didReveal.current.value = false;
+        setRevealed(false);
+      }
+      return;
+    }
+    if (revealed) {
+      onPresent?.();
+      return;
+    }
+    if (didReveal.current.value || rows.length === 0) return;
     const scrollArea = scrollRef.current;
     const atEnd =
       !!scrollArea &&
@@ -93,6 +109,8 @@ export const useThreadOpeningReveal = ({
     }
   }, [
     viewKey,
+    admissionPending,
+    onPresent,
     revealed,
     rows.length,
     lastTileIndex,
@@ -119,5 +137,5 @@ export const useThreadOpeningReveal = ({
     return () => clearTimeout(timer);
   }, [revealed, reportReveal, setRevealed, viewKey]);
 
-  return !revealed;
+  return admissionPending || !revealed;
 };

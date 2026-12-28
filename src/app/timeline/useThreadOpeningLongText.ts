@@ -1,24 +1,21 @@
-import { useLayoutEffect, useMemo, useReducer } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useReducer, useRef } from 'react';
 import type { EventTimelineSet, MatrixClient, MatrixEvent } from 'matrix-js-sdk';
-import { useLatestRef } from '../lib/hooks/useLatestRef';
 import {
   createThreadFirstPaintGate,
   getTailLongTextSources,
   hasColdLongTextSource,
 } from '../threads/open/threadOpenFirstPaint';
-import type { ThreadFirstPaint } from '../threads/open/threadSessionTypes';
+import type { ThreadOpening } from '../threads/open/threadSessionTypes';
 import { useViewScopedFlag } from './roomTimelineViewScope';
 
-/**
- * The session can read seed history before it publishes rows, but only the viewport knows which
- * rows a closed turn hides. Check that projected tail before mounting tiles, so the reveal and
- * its scroll measurements start with the same text. Both checks spend the original open budget.
- */
+const EMPTY_TAIL: ReturnType<typeof getTailLongTextSources> = [];
+const neverTried = () => false;
+
+/** Project the opening tail before tiles mount, but keep checking until they are presented. */
 export const useThreadOpeningLongText = ({
   visit,
   opensAtLatest,
-  hasClosedTurns,
-  firstPaint,
+  opening,
   mx,
   rows,
   timelineSetFor,
@@ -27,50 +24,53 @@ export const useThreadOpeningLongText = ({
 }: {
   visit: string;
   opensAtLatest: boolean;
-  hasClosedTurns: boolean;
-  firstPaint?: ThreadFirstPaint;
+  opening: ThreadOpening | undefined;
   mx: MatrixClient;
   rows: readonly MatrixEvent[];
   timelineSetFor: (row: MatrixEvent) => Pick<EventTimelineSet, 'relations'> | undefined;
   isHidden: (row: MatrixEvent) => boolean;
   revision: string;
-}): boolean => {
-  const checked = useViewScopedFlag(visit);
+}) => {
+  const presented = useViewScopedFlag(visit);
   const [, repaint] = useReducer((n: number) => n + 1, 0);
-  const checking = !checked.current.value && opensAtLatest && rows.length > 0;
+  const { paint } = opening ?? {};
+  const gateRef = useRef<{
+    paint: NonNullable<ThreadOpening['paint']>;
+    gate: ReturnType<typeof createThreadFirstPaintGate>;
+  }>(undefined);
+  const gate = gateRef.current?.paint === paint ? gateRef.current?.gate : undefined;
+  const historyPending = !opening || (opening.historyPending && !presented.current.value);
+  const checking =
+    !historyPending &&
+    !presented.current.value &&
+    opensAtLatest &&
+    paint !== undefined &&
+    Date.now() < paint.deadline;
   const tail = useMemo(() => {
     void revision; // Relations can change without replacing the row object.
-    return checking && hasClosedTurns
-      ? getTailLongTextSources(rows, timelineSetFor, isHidden).filter(
-          (source) => !firstPaint?.wasTried(source)
-        )
-      : [];
-  }, [checking, firstPaint, hasClosedTurns, isHidden, revision, rows, timelineSetFor]);
-  const tailRef = useLatestRef(tail);
-  const deadline = firstPaint?.deadline;
-  const wait =
-    checking &&
-    (deadline === undefined || Date.now() < deadline) &&
-    hasColdLongTextSource(tail, mx);
+    return checking ? getTailLongTextSources(rows, timelineSetFor, isHidden) : EMPTY_TAIL;
+  }, [checking, isHidden, revision, rows, timelineSetFor]);
+  const waitingForText = gate?.holds(tail) ?? hasColdLongTextSource(tail, mx);
+
   useLayoutEffect(() => {
-    if (!checking || deadline === undefined) return undefined;
-    if (!wait) {
-      checked.current.value = true;
-      return undefined;
-    }
-    const gate = createThreadFirstPaintGate({
-      held: true,
-      deadline,
-      mx,
-      readTail: () => tailRef.current,
-      onRelease: () => {
-        if (checked.current.viewKey !== visit) return;
-        checked.current.value = true;
-        repaint();
-      },
-    });
-    gate.ready();
-    return gate.cancel;
-  }, [checked, checking, deadline, mx, tailRef, visit, wait]);
-  return wait;
+    if (!paint) return undefined;
+    const gate = createThreadFirstPaintGate(mx, repaint);
+    gateRef.current = { paint, gate };
+    return () => {
+      gate.cancel();
+      gateRef.current = undefined;
+    };
+  }, [mx, paint, visit]);
+  useLayoutEffect(() => {
+    if (!waitingForText || !paint) return;
+    if (Date.now() >= paint.deadline || !gateRef.current?.gate.holds(tail)) repaint();
+    else gateRef.current.gate.prepare(tail);
+  }, [paint, tail, waitingForText]);
+
+  const present = useCallback(() => {
+    if (presented.current.viewKey !== visit || presented.current.value) return;
+    presented.current.value = true;
+    paint?.admit(gateRef.current?.gate.wasTried ?? neverTried);
+  }, [paint, presented, visit]);
+  return { held: historyPending || waitingForText, present };
 };

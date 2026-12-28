@@ -14,9 +14,11 @@ import {
 import {
   createDefaultThreadFilterState,
   joinRoom,
-  matrixFetch,
+  postReadReceipt,
   registerAgentAccount,
   seedRoomOverviewState,
+  sendRoomMessage,
+  threadRelation,
   type MatrixSession,
 } from '../helpers/matrix';
 
@@ -34,10 +36,11 @@ const SAMPLE_MS = 4_000;
 const FIRST_PAINT_CAP_MS = 600;
 const REPLIES = 12;
 const ROOM_MESSAGES_AFTER = 25;
-const SIDECAR_HOLD_MS = 220;
+const SIDECAR_HOLD_MS = 110;
+const FOLDED_SIDECAR_HOLD_MS = 900;
 const SUMMARY = 'Release summary';
 const SIDECAR_ONLY = 'This closing paragraph is only in the sidecar.';
-const KEYS = { ids: 'e2e-first-open-ids', marker: SIDECAR_ONLY, sampleMs: SAMPLE_MS };
+const SAMPLE_OPTIONS = { marker: SIDECAR_ONLY, sampleMs: SAMPLE_MS };
 
 test.use({
   viewport: { width: 1440, height: 900 },
@@ -72,7 +75,7 @@ type SamplerWindow = {
   firstOpenFrames: Frame[];
   firstOpenLoads: { replies?: number; sidecar?: number };
   startFirstOpenFrames: (releaseSidecar?: boolean) => void;
-  releaseFirstOpenSidecar?: () => Promise<void>;
+  releaseFirstOpenSidecar?: (which: 0 | 1) => Promise<void>;
 };
 
 const readSamples = (page: Page) =>
@@ -82,20 +85,7 @@ const readSamples = (page: Page) =>
   });
 
 const send = (session: MatrixSession, roomId: string, content: Record<string, unknown>) =>
-  matrixFetch<{ event_id: string }>(
-    HOMESERVER,
-    `/rooms/${encodeURIComponent(roomId)}/send/m.room.message/tfo-${Date.now()}-${Math.random()
-      .toString(36)
-      .slice(2)}`,
-    { method: 'PUT', accessToken: session.accessToken, body: JSON.stringify(content) }
-  ).then((response) => response.event_id);
-
-const inThread = (rootId: string) => ({
-  rel_type: 'm.thread',
-  event_id: rootId,
-  is_falling_back: true,
-  'm.in_reply_to': { event_id: rootId },
-});
+  sendRoomMessage(HOMESERVER, session.accessToken, roomId, content, 'tfo');
 
 /** An agent's long reply as MindRoom sends one: a preview event and the whole content in a file. */
 const sendLongReply = async (
@@ -120,7 +110,7 @@ const sendLongReply = async (
       .map((line) => `<li>${line.slice(2)}</li>`)
       .join('')}</ul><p>${SIDECAR_ONLY}</p>`,
     'io.mindroom.stream_status': 'completed',
-    'm.relates_to': inThread(rootId),
+    ...threadRelation(rootId),
   };
   const sidecar = Buffer.from(JSON.stringify(full));
   const response = await fetch(
@@ -147,7 +137,7 @@ const sendLongReply = async (
       preview_size: preview.length,
       is_complete_content: true,
     },
-    'm.relates_to': inThread(rootId),
+    ...threadRelation(rootId),
   });
   return { id, url };
 };
@@ -159,7 +149,12 @@ const sendLongReply = async (
  * layout work (the room's footer inset, a pin to the end) still changes before anything paints.
  */
 const installFrameSampler = (
-  keys: typeof KEYS & { mediaPath?: string; mediaOrigin?: string; holdMs?: number }
+  options: typeof SAMPLE_OPTIONS & {
+    target: SampleTarget;
+    mediaPath?: string;
+    mediaOrigin?: string;
+    holdMs?: readonly [visible: number, folded: number];
+  }
 ) => {
   const win = window as unknown as SamplerWindow;
   let start = performance.now();
@@ -169,12 +164,12 @@ const installFrameSampler = (
     list.getEntries().forEach((entry) => {
       const { name, startTime, responseEnd } = entry as PerformanceResourceTiming;
       const loads = win.firstOpenLoads;
-      if (keys.mediaPath) {
+      if (options.mediaPath) {
         // Prefetch can start before the click; what matters is when the body can reach the app.
         if (
           responseEnd >= start &&
-          name.startsWith(`${keys.mediaOrigin}/`) &&
-          decodeURIComponent(new URL(name).pathname).endsWith(keys.mediaPath)
+          name.startsWith(`${options.mediaOrigin}/`) &&
+          decodeURIComponent(new URL(name).pathname).endsWith(options.mediaPath)
         ) {
           loads.sidecar ??= responseEnd - start;
         }
@@ -198,10 +193,18 @@ const installFrameSampler = (
     while (scroller && !/^(auto|scroll)$/.test(window.getComputedStyle(scroller).overflowY)) {
       scroller = scroller.parentElement;
     }
-    const { longId, markers } = JSON.parse(
-      window.localStorage.getItem(keys.ids) ?? '{}'
-    ) as Partial<SampleTarget>;
-    if (scroller && inner && window.getComputedStyle(inner).visibility !== 'hidden') {
+    const { longId, markers } = options.target;
+    if (!scroller || !inner || window.getComputedStyle(inner).visibility === 'hidden') {
+      // Missing or hidden rows are empty frames too, including after the first readable frame.
+      win.firstOpenFrames.push({
+        t: performance.now() - start,
+        ids: [],
+        visible: [],
+        tops: [],
+        longWhole: null,
+        loadingLine: false,
+      });
+    } else {
       const box = scroller.getBoundingClientRect();
       const composer = document.querySelector<HTMLElement>('[contenteditable="true"]');
       const bottom = Math.min(box.bottom, composer?.getBoundingClientRect().top ?? box.bottom);
@@ -244,12 +247,12 @@ const installFrameSampler = (
         ids: rows.map((row) => row.dataset.messageId ?? ''),
         visible: inView.map((row) => row.dataset.messageId ?? ''),
         tops: inView.map((row) => Math.round(row.getBoundingClientRect().top - box.top)),
-        longWhole: longRow ? !!longRow.textContent?.includes(keys.marker) : null,
+        longWhole: longRow ? !!longRow.textContent?.includes(options.marker) : null,
         loadingLine: !!scroller.textContent?.includes('Loading full response'),
         fold,
       });
     }
-    if (performance.now() - start < keys.sampleMs) {
+    if (performance.now() - start < options.sampleMs) {
       afterPaint();
     }
   };
@@ -262,7 +265,12 @@ const installFrameSampler = (
         start = performance.now();
         win.firstOpenFrames = [];
         win.firstOpenLoads = {};
-        if (releaseSidecar) setTimeout(() => void win.releaseFirstOpenSidecar?.(), keys.holdMs);
+        if (releaseSidecar) {
+          const release = (which: 0 | 1) =>
+            setTimeout(() => void win.releaseFirstOpenSidecar?.(which), options.holdMs?.[which]);
+          release(0);
+          release(1);
+        }
         afterPaint();
       },
       { capture: true, once: true }
@@ -321,22 +329,15 @@ const openCompactRoom = async (
   page: Page,
   { reader, colleague, roomId }: Awaited<ReturnType<typeof createThreadRoom>>,
   target: SampleTarget,
-  sampler: Parameters<typeof installFrameSampler>[0] = KEYS
+  sampler: Omit<Parameters<typeof installFrameSampler>[0], 'target'> = SAMPLE_OPTIONS
 ) => {
   // Move the thread out of first sync, leaving its root and newest reply on the card.
   for (let index = 1; index <= ROOM_MESSAGES_AFTER; index += 1) {
     // eslint-disable-next-line no-await-in-loop
     await send(colleague, roomId, { msgtype: 'm.text', body: `Room note ${index}` });
   }
-  await page.addInitScript(installFrameSampler, sampler);
+  await page.addInitScript(installFrameSampler, { ...sampler, target });
   await loginWithPassword(page, { homeserver: HOMESERVER, ...reader });
-  await page.evaluate(
-    ({ key, target }) => window.localStorage.setItem(key, JSON.stringify(target)),
-    {
-      key: KEYS.ids,
-      target,
-    }
-  );
   await seedRoomOverviewState({
     page,
     roomId,
@@ -362,7 +363,7 @@ const checkFirstOpen = async (page: Page, afterSpeculation: boolean) => {
     await send(index % 2 ? colleague : agent, roomId, {
       msgtype: 'm.text',
       body: `Step ${index}: done.`,
-      'm.relates_to': inThread(rootId),
+      ...threadRelation(rootId),
     });
   }
   const { id: longId } = await sendLongReply(agent, roomId, rootId);
@@ -371,7 +372,7 @@ const checkFirstOpen = async (page: Page, afterSpeculation: boolean) => {
   const newestId = await send(colleague, roomId, {
     msgtype: 'm.text',
     body: 'Secret for the deploy: sent.',
-    'm.relates_to': inThread(rootId),
+    ...threadRelation(rootId),
   });
   await openCompactRoom(page, fixture, { longId });
   const [speculativePage, card] = await Promise.all([
@@ -484,7 +485,7 @@ const checkFoldedColdOpen = async (page: Page, browserName: string) => {
     ),
   });
   const reply = (session: MatrixSession, body: string) =>
-    send(session, roomId, { msgtype: 'm.text', body, 'm.relates_to': inThread(rootId) });
+    send(session, roomId, { msgtype: 'm.text', body, ...threadRelation(rootId) });
   const before = 'Place the blue ribbon on the left.';
   const beforeId = await reply(colleague, before);
   const { id: longId, url } = await sendLongReply(agent, roomId, rootId, {
@@ -493,32 +494,37 @@ const checkFoldedColdOpen = async (page: Page, browserName: string) => {
   });
   const after = 'Now lay out the green ribbon.';
   const afterId = await reply(colleague, after);
-  // The raw tail excludes the long reply, but the person below closes this turn and folds it.
+  // The lower turn folds ten rows, including its own slow long reply inside the raw tail.
+  let foldedUrl = '';
   for (let index = 1; index <= 11; index += 1) {
     // eslint-disable-next-line no-await-in-loop
-    await reply(agent, `Green ribbon check ${index} passed.`);
+    if (index === 6) foldedUrl = (await sendLongReply(agent, roomId, rootId)).url;
+    // eslint-disable-next-line no-await-in-loop
+    else await reply(agent, `Green ribbon check ${index} passed.`);
   }
   const newestId = await reply(colleague, 'The ribbon samples are ready to pack.');
   // Land at the latest reply rather than the first unread one.
-  await matrixFetch(
-    HOMESERVER,
-    `/rooms/${encodeURIComponent(roomId)}/receipt/m.read/${encodeURIComponent(newestId)}`,
-    { method: 'POST', accessToken: reader.accessToken, body: JSON.stringify({ thread_id: rootId }) }
-  );
+  await postReadReceipt(HOMESERVER, reader.accessToken, roomId, newestId, rootId);
 
-  const mediaPath = `/download/${url.slice('mxc://'.length)}`;
+  const mediaPath = (uri: string) => `/download/${uri.slice('mxc://'.length)}`;
+  const paths = [mediaPath(url), mediaPath(foldedUrl)];
   const mediaOrigin = new URL(HOMESERVER).origin;
-  const gate = deferred<void>();
+  const matchesMedia = (url: URL) =>
+    url.origin === mediaOrigin
+      ? paths.findIndex((path) => decodeURIComponent(url.pathname).endsWith(path))
+      : -1;
+  const gates = [deferred<void>(), deferred<void>()] as const;
   await page.context().route(
-    (url) => url.origin === mediaOrigin && decodeURIComponent(url.pathname).endsWith(mediaPath),
+    (url) => matchesMedia(url) !== -1,
     async (route) => {
       if (route.request().method() !== 'GET') return route.fallback();
       // Fetch real Matrix media, but don't let any prefetch warm the app before the open.
+      const gate = gates[matchesMedia(new URL(route.request().url()))]!;
       const [response] = await Promise.all([route.fetch(), gate.promise]);
       await route.fulfill({ response });
     }
   );
-  await page.exposeFunction('releaseFirstOpenSidecar', () => gate.resolve());
+  await page.exposeFunction('releaseFirstOpenSidecar', (which: 0 | 1) => gates[which].resolve());
   await openCompactRoom(
     page,
     fixture,
@@ -530,7 +536,12 @@ const checkFoldedColdOpen = async (page: Page, browserName: string) => {
         { id: afterId, text: after },
       ],
     },
-    { ...KEYS, mediaPath, mediaOrigin, holdMs: SIDECAR_HOLD_MS }
+    {
+      ...SAMPLE_OPTIONS,
+      mediaPath: paths[0],
+      mediaOrigin,
+      holdMs: [SIDECAR_HOLD_MS, FOLDED_SIDECAR_HOLD_MS],
+    }
   );
   const card = await revealOlderThreadCard(page, roomName, rootId);
   const open = async (phase: 'cold' | 'warm') => {
@@ -557,7 +568,7 @@ const checkFoldedColdOpen = async (page: Page, browserName: string) => {
       await expect(card).toBeVisible();
       return [cold, await open('warm')] as const;
     } finally {
-      gate.resolve();
+      gates.forEach((gate) => gate.resolve());
       await stopScreencast?.();
     }
   })();
@@ -566,11 +577,18 @@ const checkFoldedColdOpen = async (page: Page, browserName: string) => {
     cold.loads.sidecar,
     'the real sidecar arrived after the click and hold'
   ).toBeGreaterThanOrEqual(SIDECAR_HOLD_MS - 1);
+  expect(cold.loads.sidecar, 'the real sidecar arrived within the opening budget').toBeLessThan(
+    FIRST_PAINT_CAP_MS
+  );
   for (const [phase, { frames }] of [
     ['cold', cold],
     ['warm', warm],
   ] as const) {
-    const painted = frames.filter((frame) => frame.fold?.textTops.some((top) => top !== null));
+    const firstMarker = frames.findIndex((frame) =>
+      frame.fold?.textTops.some((top) => top !== null)
+    );
+    expect(firstMarker, `${phase}: a frame paints text`).toBeGreaterThanOrEqual(0);
+    const painted = frames.slice(firstMarker);
     expect(painted.length, `${phase}: multiple frames paint text`).toBeGreaterThan(1);
     const first = painted[0]!;
     expect(
@@ -578,17 +596,19 @@ const checkFoldedColdOpen = async (page: Page, browserName: string) => {
       `${phase}: all text fits`
     ).toBe(true);
     expect(
-      painted.filter((frame) => !frame.fold!.closed || !frame.ids.includes(newestId)),
+      painted.filter((frame) => !frame.fold?.closed || !frame.ids.includes(newestId)),
       `${phase}: lower turn stays folded`
     ).toEqual([]);
     expect(
       painted
-        .filter((frame) =>
-          frame.fold!.textTops.some(
-            (top, index) => top === null || Math.abs(top - first.fold!.textTops[index]!) > 1
-          )
+        .filter(
+          (frame) =>
+            !frame.fold ||
+            frame.fold.textTops.some(
+              (top, index) => top === null || Math.abs(top - first.fold!.textTops[index]!) > 1
+            )
         )
-        .map((frame) => ({ t: frame.t, textTops: frame.fold!.textTops })),
+        .map((frame) => ({ t: frame.t, textTops: frame.fold?.textTops })),
       `${phase}: no visible text moves after first paint (see ${phase}-frames.json)`
     ).toEqual([]);
     expect(first.longWhole, `${phase}: first visible paint has the full reply`).toBe(true);

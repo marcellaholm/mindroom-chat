@@ -27,7 +27,6 @@ import {
 import {
   createThreadFirstPaintGate,
   getTailLongTextSources,
-  THREAD_FIRST_PAINT_CAP_MS,
   threadSeedHasGap,
   warmThreadContentCache,
 } from './threadOpenFirstPaint';
@@ -209,69 +208,31 @@ describe('getTailLongTextSources', () => {
 });
 
 describe('createThreadFirstPaintGate', () => {
-  it('stays held while a long text that replaced the tail mid-load is still cold', async () => {
-    const first = deferred<Record<string, unknown>>();
-    const second = deferred<Record<string, unknown>>();
-    vi.mocked(hydrateCachedLongText)
-      .mockReturnValueOnce(first.promise)
-      .mockReturnValueOnce(second.promise);
-    let tail = [source('a')];
-    const onRelease = vi.fn();
-    const gate = createThreadFirstPaintGate({
-      held: true,
-      mx: {} as MatrixClient,
-      readTail: () => tail,
-      onRelease,
-    });
-    gate.ready();
-    // The row is edited, or a live long reply arrives, while A loads.
-    tail = [source('b')];
-    gate.ready();
-    first.resolve({});
+  it('does not wait for a source the projection replaced and only tries each identity once', async () => {
+    const hidden = deferred<Record<string, unknown>>();
+    const visible = deferred<Record<string, unknown>>();
+    const hydrate = vi.mocked(hydrateCachedLongText);
+    hydrate.mockReturnValueOnce(hidden.promise).mockReturnValueOnce(visible.promise);
+    const onProgress = vi.fn();
+    const gate = createThreadFirstPaintGate({} as MatrixClient, onProgress);
+    gate.prepare([source('hidden')]);
+    const tail = [source('visible'), source('visible')];
+    gate.prepare(tail);
+    expect(gate.holds(tail)).toBe(true);
+    visible.reject(new Error('Sidecar unavailable'));
     await flush();
-    expect(onRelease).not.toHaveBeenCalled();
-    expect(vi.mocked(hydrateCachedLongText).mock.calls.map(([, next]) => next.mxcUri)).toEqual([
-      'mxc://example.org/a',
-      'mxc://example.org/b',
+    expect(onProgress).toHaveBeenCalledOnce();
+    expect(gate.holds(tail)).toBe(false);
+    gate.prepare(tail);
+    expect(hydrate.mock.calls.map(([, next]) => next.mxcUri)).toEqual([
+      'mxc://example.org/hidden',
+      'mxc://example.org/visible',
     ]);
-    second.resolve({});
-    await vi.waitFor(() => expect(onRelease).toHaveBeenCalledTimes(1));
     gate.cancel();
-  });
-
-  it('releases without retrying a long text that is still cold after hydration', async () => {
-    const onRelease = vi.fn();
-    createThreadFirstPaintGate({
-      held: true,
-      mx: {} as MatrixClient,
-      readTail: () => [source('broken'), source('broken')],
-      onRelease,
-    }).ready();
-    await vi.waitFor(() => expect(onRelease).toHaveBeenCalledTimes(1));
-    expect(hydrateCachedLongText).toHaveBeenCalledTimes(1);
-  });
-
-  it('releases at the cap from the open while a sidecar hangs, and never once cancelled or not held', () => {
-    vi.useFakeTimers();
-    vi.mocked(hydrateCachedLongText).mockReturnValue(new Promise(() => undefined));
-    const held = vi.fn();
-    const options = { mx: {} as MatrixClient, readTail: () => [source('slow')] };
-    const gate = createThreadFirstPaintGate({ ...options, held: true, onRelease: held });
-    vi.advanceTimersByTime(THREAD_FIRST_PAINT_CAP_MS - 100);
-    gate.ready();
-    vi.advanceTimersByTime(100);
-    expect(held).toHaveBeenCalledTimes(1);
-
-    const cancelled = vi.fn();
-    createThreadFirstPaintGate({ ...options, held: true, onRelease: cancelled }).cancel();
-    const open = vi.fn();
-    const notHeld = createThreadFirstPaintGate({ ...options, held: false, onRelease: open });
-    notHeld.ready();
-    vi.advanceTimersByTime(THREAD_FIRST_PAINT_CAP_MS);
-    expect(cancelled).not.toHaveBeenCalled();
-    expect(open).not.toHaveBeenCalled();
-    expect(notHeld.held).toBe(false);
-    expect(hydrateCachedLongText).toHaveBeenCalledTimes(1);
+    expect(hydrate.mock.calls[0]?.[2]?.aborted).toBe(true);
+    hidden.resolve({});
+    await flush();
+    expect(onProgress).toHaveBeenCalledOnce();
   });
 });
 

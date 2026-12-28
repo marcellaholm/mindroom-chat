@@ -1,5 +1,5 @@
 import { flushThreadSyncGap } from './activeThreadSyncGaps';
-import { startTransition, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
   Direction,
   type EventTimeline,
@@ -21,7 +21,6 @@ import {
   getThreadTimelineEvents,
 } from '../../event-store/timeline/linkedTimelines';
 import { hasLoadedFirstThreadPage } from '../../event-store/sdk/threadBootstrapSdk';
-import { isRowlessTimelineEvent } from '../../event-store/timeline/timelineRowTypes';
 import type { HydratedThreadCachePage, ThreadCacheCoverage } from '../../event-store/threads/types';
 import {
   hasThreadCacheBackwardGap,
@@ -43,7 +42,6 @@ import {
 import { createThreadOpenTargetSession } from './threadOpenTargetEvent';
 import {
   createThreadContentWarmup,
-  createThreadFirstPaintGate,
   getTailLongTextSources,
   hasColdLongTextSource,
   THREAD_FIRST_PAINT_CAP_MS,
@@ -52,7 +50,7 @@ import {
 } from './threadOpenFirstPaint';
 import type {
   PendingThreadTarget,
-  ThreadFirstPaint,
+  ThreadOpening,
   ThreadOpenRuntime,
   ThreadRoute,
   ThreadSession,
@@ -64,7 +62,6 @@ const initialState = {
   generation: 0,
   initialCacheHydrated: false,
   sdkReady: false,
-  firstPaintHeld: false,
   editResetEpoch: 0,
   openInFlight: false,
   unbackedBackwardGap: false,
@@ -75,7 +72,7 @@ const initialState = {
 };
 
 type ThreadSessionState = typeof initialState & {
-  firstPaint?: ThreadFirstPaint;
+  opening?: ThreadOpening & { route: ThreadRoute };
   cacheCoverage?: ThreadCacheCoverage;
   detachedTarget?: { route: ThreadRoute; event: MatrixEvent };
   /** Complete cache is independent of first-page initialization, but not a room sync gap or newer SDK state. */
@@ -414,7 +411,6 @@ export const useThreadSession = (route: ThreadRoute): ThreadSession => {
         const debugTraceId =
           ports.debugTraceId ?? createTimelineDebugTrace('thread-open', openRoute.roomId, threadId);
         const runtime = { ...ports, debugTraceId };
-        const reopeningThread = runtimeRef.current !== undefined;
         runtimeRef.current = runtime;
         const { room, mx, render } = runtime;
         const initialPlace = eventId ? undefined : runtime.readInitialPlace?.();
@@ -428,16 +424,13 @@ export const useThreadSession = (route: ThreadRoute): ThreadSession => {
           { shouldScrollToLatestOnOpen },
           { threadKey: threadId }
         );
-        const firstPaintDeadline = shouldScrollToLatestOnOpen
-          ? Date.now() + THREAD_FIRST_PAINT_CAP_MS
-          : undefined;
-        const reset = (opening?: Pick<ThreadSessionState, 'firstPaintHeld' | 'firstPaint'>) => {
+        const reset = (paint?: ThreadOpening['paint']) => {
           const epoch = ++editResetEpoch;
           pending = undefined;
           publish((current) => ({
             ...resetOpenState(current, current.generation),
-            ...opening,
-            openInFlight: opening !== undefined,
+            opening: { route: openRoute, runtime: ports, paint, historyPending: !!paint },
+            openInFlight: !isLocalEchoEventId(threadId),
             editResetEpoch: epoch,
           }));
           render.reset(threadId);
@@ -460,16 +453,44 @@ export const useThreadSession = (route: ThreadRoute): ThreadSession => {
         const readRows = () => render.getEvents(threadId);
         const readTimelineSet = () =>
           room.getThread(threadId)?.getUnfilteredTimelineSet() ?? room.getUnfilteredTimelineSet();
+        const deadline = Date.now() + THREAD_FIRST_PAINT_CAP_MS;
+        let admitted = !shouldScrollToLatestOnOpen;
+        let skipLongText: Parameters<typeof warmThreadContentCache>[4];
         const warmup = createThreadContentWarmup(
           (signal) =>
             isCurrentThreadOpen()
-              ? warmThreadContentCache(mx, readRows(), readTimelineSet(), signal)
+              ? warmThreadContentCache(mx, readRows(), readTimelineSet(), signal, skipLongText)
               : undefined,
           () => logTimelineDebug(debugTraceId, 'thread-content-warmup-error')
         );
         const scheduleWarmContent = () => {
-          if (firstPaint.isOpen() && isCurrentThreadOpen()) warmup.schedule();
+          if (admitted && isCurrentThreadOpen()) warmup.schedule();
         };
+        const historyReady = (expired = false) => {
+          if (!shouldScrollToLatestOnOpen || !isCurrentThreadOpen()) return;
+          publish((current) => {
+            const { opening } = current;
+            return opening && opening.paint === paint && (opening.historyPending || expired)
+              ? { ...current, opening: { ...opening, historyPending: false } }
+              : current;
+          });
+        };
+        // This timer wakes the viewport even if history is ready but a visible sidecar hangs.
+        const timer = shouldScrollToLatestOnOpen
+          ? setTimeout(() => historyReady(true), Math.max(0, deadline - Date.now()))
+          : undefined;
+        const paint = shouldScrollToLatestOnOpen
+          ? {
+              deadline,
+              admit: (wasTried: NonNullable<typeof skipLongText>) => {
+                if (admitted || !isCurrentThreadOpen()) return;
+                admitted = true;
+                skipLongText = wasTried;
+                clearTimeout(timer);
+                scheduleWarmContent();
+              },
+            }
+          : undefined;
         const appendOpenRows: typeof render.append = (id, events) => {
           render.append(id, events);
           scheduleWarmContent();
@@ -482,71 +503,32 @@ export const useThreadSession = (route: ThreadRoute): ThreadSession => {
           shouldScrollToLatestOnOpen,
           threadId,
         });
-        // Unapplied seed events have not passed the renderer's visibility check yet.
-        const readPendingSeed = () =>
-          threadOpenSeedSession
+        const hasReplyGap = shouldScrollToLatestOnOpen && threadOpenSeedSession.hasGap();
+        // This probe only selects the captured seed versus a longer seed arriving in the frame.
+        const hasColdInitialTail = (() => {
+          if (!shouldScrollToLatestOnOpen || hasReplyGap) return false;
+          const pending = threadOpenSeedSession
             .getPendingInitialEvents()
             .filter((event) => !isSilentScheduledEvent(event, room));
-        const readTail = () => {
           const rows = readRows();
-          const pending = readPendingSeed();
-          // The SDK shares relation aggregations between the room and thread timeline sets.
           const timelineSet = readTimelineSet();
-          return getTailLongTextSources(
-            pending.length > 0 ? mergeThreadBackfillEvents(rows, pending) : rows,
-            () => timelineSet
+          return hasColdLongTextSource(
+            getTailLongTextSources(
+              pending.length > 0 ? mergeThreadBackfillEvents(rows, pending) : rows,
+              () => timelineSet
+            ),
+            mx
           );
-        };
-        const hasReplyGap = shouldScrollToLatestOnOpen && threadOpenSeedSession.hasGap();
-        const hasColdInitialTail =
-          shouldScrollToLatestOnOpen && !hasReplyGap && hasColdLongTextSource(readTail(), mx);
-        // A slice can fill the raw history window yet fold down to only a few visible rows.
-        // Don't let it consume the viewport's opening check before deferred seed rows join it.
-        const seedAddsRows = () => {
-          const thread = room.getThread(threadId);
-          const sdkIds = new Set(
-            thread ? getThreadTimelineEvents(thread).map((row) => row.getId()) : []
-          );
-          return readPendingSeed().some((row) => {
-            const id = row.getId();
-            return id !== threadId && !sdkIds.has(id) && !isRowlessTimelineEvent(row);
-          });
-        };
-        const firstPaint = createThreadFirstPaintGate({
-          held:
-            hasReplyGap ||
-            hasColdInitialTail ||
-            (deferWork === true && shouldScrollToLatestOnOpen && seedAddsRows()),
-          mx,
-          readTail,
-          deadline: firstPaintDeadline,
-          onRelease: () => {
-            if (!isCurrentThreadOpen()) return;
-            publish((current) => ({ ...current, firstPaintHeld: false }));
-            scheduleWarmContent();
-          },
-        });
-        const resetForOpen = () =>
-          reset({
-            firstPaintHeld: firstPaint.held,
-            firstPaint:
-              firstPaintDeadline === undefined
-                ? undefined
-                : { deadline: firstPaintDeadline, wasTried: firstPaint.wasTried },
-          });
-        // A held paint is urgent: partial rows must not flash. So is a reopen, whose rows are on
-        // screen: the virtualizer takes its options during render, so row sizes that arrive during
-        // a sliced render of the shorter list go to the wrong rows. A fresh open changes no rows
-        // and can render without blocking the slide.
-        if (firstPaint.held || reopeningThread) resetForOpen();
-        else startTransition(resetForOpen);
+        })();
+        // Bind urgently, including a same-thread reopen. SDK rows are provisional until
+        // startWork applies the deferred seed, even if there is no known history gap.
+        reset(paint);
         const persistThreadEventCache = runtime.beginCacheWrite();
         const readOpenBackwardStart = () => readBackwardStart(room.getThread(threadId));
         // The first SDK page can rebuild a thread segment without changing the room's sync window.
         const cacheRoomWindow = room.getLiveTimeline();
         let settledCachePage: HydratedThreadCachePage | undefined;
         let liveProgressed = false;
-        let networkLoadError = false;
         let cacheComplete = false;
         let cacheReplyCount = 0;
         const cacheCoversThreadLength = () => {
@@ -631,7 +613,7 @@ export const useThreadSession = (route: ThreadRoute): ThreadSession => {
             },
           }).then((page) => {
             settledCachePage = page;
-            if (cacheCompleteForWindow() || !missingKnownReplies()) firstPaint.ready();
+            if (cacheCompleteForWindow() || !missingKnownReplies()) historyReady();
           });
 
         const isCurrentTarget = () => isCurrentThreadOpen() && routeRef.current === openRoute;
@@ -720,7 +702,6 @@ export const useThreadSession = (route: ThreadRoute): ThreadSession => {
               onBootstrap: (observation) => {
                 if (!isCurrentThreadOpen()) return;
                 if (observation.kind === 'load-error') {
-                  networkLoadError = true;
                   const thread = room.getThread(threadId);
                   const failedBackward = cacheCompleteForWindow()
                     ? undefined
@@ -733,6 +714,7 @@ export const useThreadSession = (route: ThreadRoute): ThreadSession => {
                     logTimelineDebug(debugTraceId, 'thread-open-error');
                   }
                   publish((current) => ({ ...current, failedBackward }));
+                  historyReady();
                 } else if (observation.kind === 'root-ready') {
                   const start = observation.empty ? readOpenBackwardStart() : undefined;
                   sdkBackwardStart = start;
@@ -757,12 +739,11 @@ export const useThreadSession = (route: ThreadRoute): ThreadSession => {
               },
             });
             if (
-              networkLoadError ||
               sdkBackwardStart === readOpenBackwardStart() ||
               cacheCompleteForWindow() ||
               !missingKnownReplies()
             )
-              firstPaint.ready();
+              historyReady();
             scheduleWarmContent();
             if (!isCurrentThreadOpen()) return;
             if (!shouldContinue) {
@@ -813,7 +794,7 @@ export const useThreadSession = (route: ThreadRoute): ThreadSession => {
                 render: { ...render, append: appendOpenRows },
                 beginCacheWrite: () => persistThreadEventCache,
               });
-              firstPaint.ready();
+              historyReady();
               if (!isCurrentThreadOpen()) return;
             } else {
               logTimelineDebug(debugTraceId, 'thread-open-forward-gap-check', {
@@ -833,7 +814,6 @@ export const useThreadSession = (route: ThreadRoute): ThreadSession => {
             });
             if (isCurrentThreadOpen()) {
               publish((current) => ({ ...current, openInFlight: false }));
-              if (initialPlace) firstPaint.ready();
               await restorePlace(cacheWork);
             }
           }
@@ -841,10 +821,9 @@ export const useThreadSession = (route: ThreadRoute): ThreadSession => {
         const startWork = () => {
           if (!isCurrentThreadOpen()) return;
           if (shouldScrollToLatestOnOpen) {
-            // Keep the captured cold tail behind its own hold. Otherwise take a longer seed
-            // if the room published it before this frame's deferred open work started.
+            // Preserve the captured cold seed. Reread a warm seed after the click frame.
             threadOpenSeedSession.applyUntargetedThreadSeed({ reread: !hasColdInitialTail });
-            if (!hasReplyGap) firstPaint.ready();
+            if (!hasReplyGap) historyReady();
           } else {
             threadOpenSeedSession.applyInitialRoomThreadSeed();
           }
@@ -865,7 +844,7 @@ export const useThreadSession = (route: ThreadRoute): ThreadSession => {
           mounted = false;
           cancelWork?.();
           warmup.cancel();
-          firstPaint.cancel();
+          clearTimeout(timer);
           targetSession.cleanup();
         };
       },
@@ -879,7 +858,6 @@ export const useThreadSession = (route: ThreadRoute): ThreadSession => {
   const {
     initialCacheHydrated,
     sdkReady,
-    firstPaintHeld,
     editResetEpoch,
     detachedTarget,
     openInFlight,
@@ -984,8 +962,7 @@ export const useThreadSession = (route: ThreadRoute): ThreadSession => {
         initialCacheHydrated,
         sdkReady,
         settled: initialCacheHydrated && !openInFlight && (sdkReady || loadError),
-        firstPaintHeld,
-        firstPaint: state.firstPaint,
+        opening: state.opening?.route === routeRef.current ? state.opening : undefined,
         editResetEpoch,
         loadError,
         detachedTarget:

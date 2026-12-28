@@ -22,6 +22,7 @@ const EMPTY_SNAPSHOT = {
 export type TimelineRowMeasurementResetOptions = {
   virtualizer: RowMeasurementVirtualizer;
   events: readonly MatrixEvent[];
+  admissionPending?: boolean;
   estimate: (index: number) => number;
   indexOffset?: number;
   hiddenIds: ReadonlySet<string>;
@@ -38,6 +39,7 @@ export type TimelineRowMeasurementResetOptions = {
 export const useTimelineRowMeasurementResets = ({
   virtualizer,
   events,
+  admissionPending,
   estimate,
   indexOffset = 0,
   hiddenIds,
@@ -48,6 +50,8 @@ export const useTimelineRowMeasurementResets = ({
   const previousRef = useRef(EMPTY_SNAPSHOT);
 
   useLayoutEffect(() => {
+    // The previous visibility plan still owns the cached sizes until rows are admitted.
+    if (admissionPending) return;
     const prev = previousRef.current;
     previousRef.current = { hiddenIds, turnBreaks, pluginAnchors };
 
@@ -84,5 +88,14 @@ export const useTimelineRowMeasurementResets = ({
         }
       });
     }
-  }, [virtualizer, events, hiddenIds, turnBreaks, pluginAnchors, indexOffset, estimateRef]);
+  }, [
+    admissionPending,
+    virtualizer,
+    events,
+    hiddenIds,
+    turnBreaks,
+    pluginAnchors,
+    indexOffset,
+    estimateRef,
+  ]);
 };
