@@ -173,9 +173,7 @@ describe('ThreadTimeline Find during cold open', () => {
     });
 
     const getFind = () =>
-      renderer!.root.findByType(TimelineViewport).props.find as ReturnType<
-        typeof useTimelineFind
-      >;
+      renderer!.root.findByType(TimelineViewport).props.find as ReturnType<typeof useTimelineFind>;
 
     // Open Find and enter a query while initialBackwardLoading is still true.
     const target = vi.mocked(useFindTarget).mock.lastCall?.[0];
