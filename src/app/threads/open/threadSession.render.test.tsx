@@ -2060,7 +2060,7 @@ describe('the first paint of a thread', () => {
     ]);
   };
 
-  const openFoldedSeed = async (foldedCount: number) => {
+  const openFoldedSeed = async (foldedCount: number, sdkHasFoldedTurn = false) => {
     const { mx, room, sidecar, source } = setup('seed');
     const folded = Array.from({ length: foldedCount }, (_, index) =>
       threadMessage(room.roomId, `$folded-${index}`, 4 + index, {
@@ -2068,18 +2068,34 @@ describe('the first paint of a thread', () => {
         sender: '@mindroom_dev:example.org',
       })
     );
-    const latest = threadMessage(room.roomId, '$latest', 20, { threadId: '$root' });
+    const question = sdkHasFoldedTurn
+      ? threadMessage(room.roomId, '$question', 3.5, { threadId: '$root' })
+      : undefined;
+    const latest = threadMessage(room.roomId, '$latest', foldedCount + 4, { threadId: '$root' });
     saveThreadOpenSeedSnapshot(room, '$root', [
       ...getThreadOpenSeedSnapshot(room, '$root'),
+      ...(question ? [question] : []),
       ...folded,
+      latest,
     ]);
     vi.spyOn(mx, 'supportsThreads').mockReturnValue(true);
     const thread = room.createThread('$root', room.findEventById('$root'), [], false, true);
     thread.initialEventsFetched = true;
-    thread.serverThreadSummary = { count: 3 + foldedCount, latest_event: latest.event as IEvent };
-    thread.timelineSet.addEventsToTimeline([latest], true, false, thread.liveTimeline, null);
+    thread.serverThreadSummary = {
+      count: foldedCount + (question ? 4 : 3),
+      latest_event: latest.event as IEvent,
+    };
+    const sdkReplies = question ? [question, ...folded, latest] : [latest];
+    thread.timelineSet.addEventsToTimeline(
+      sdkReplies.toReversed(),
+      true,
+      false,
+      thread.liveTimeline,
+      null
+    );
     thread.liveTimeline.setPaginationToken('older', Direction.Backward);
-    expect(threadSeedHasGap(room, '$root', [])).toBe(true);
+    expect(thread.events).toHaveLength(sdkReplies.length);
+    expect(threadSeedHasGap(room, '$root', [])).toBe(!sdkHasFoldedTurn);
     expect(threadSeedHasGap(room, '$root', getThreadOpenSeedSnapshot(room, '$root'))).toBe(false);
     const foldedIds = new Set(folded.map((row) => row.getId()));
     const isHidden = (row: MatrixEvent) => foldedIds.has(row.getId());
@@ -2113,23 +2129,38 @@ describe('the first paint of a thread', () => {
     return { bodies: () => readBodies(renderer), mx, sidecar, source };
   };
 
-  it('checks the folded seed before painting the partial SDK slice on a click', async () => {
-    vi.useFakeTimers();
-    deferUntilAfterFrame();
-    const { bodies, mx, sidecar, source } = await openFoldedSeed(11);
-    expect(bodies()).toEqual([]);
-    expect(hydrateCachedLongText).not.toHaveBeenCalled();
-    await tick(17);
-    expect(bodies()).toEqual([]);
-    expect(hydrateCachedLongText).toHaveBeenCalledExactlyOnceWith(
-      mx,
-      expect.objectContaining({ mxcUri: source.mxcUri })
-    );
-    await act(async () => {
-      sidecar.resolve(await hydrateLongTextSource(source, async () => '{"body":"Full reply"}', mx));
-    });
-    expect(bodies()).toEqual(['Root $root', 'Reply 2', 'Reply 3', '$latest']);
-  });
+  it.each([
+    { foldedCount: 11, sdkCount: 1 },
+    { foldedCount: 18, sdkCount: 20 },
+  ])(
+    'checks the folded seed before painting a click open with $sdkCount SDK replies',
+    async ({ foldedCount, sdkCount }) => {
+      vi.useFakeTimers();
+      deferUntilAfterFrame();
+      const sdkHasFoldedTurn = sdkCount > 1;
+      const { bodies, mx, sidecar, source } = await openFoldedSeed(foldedCount, sdkHasFoldedTurn);
+      expect(bodies()).toEqual([]);
+      expect(hydrateCachedLongText).not.toHaveBeenCalled();
+      await tick(17);
+      expect(bodies()).toEqual([]);
+      expect(hydrateCachedLongText).toHaveBeenCalledExactlyOnceWith(
+        mx,
+        expect.objectContaining({ mxcUri: source.mxcUri })
+      );
+      await act(async () => {
+        sidecar.resolve(
+          await hydrateLongTextSource(source, async () => '{"body":"Full reply"}', mx)
+        );
+      });
+      expect(bodies()).toEqual([
+        'Root $root',
+        'Reply 2',
+        'Reply 3',
+        ...(sdkHasFoldedTurn ? ['$question'] : []),
+        '$latest',
+      ]);
+    }
+  );
 
   it('paints a folded thread without a second blocking load when the raw tail failed', async () => {
     vi.useFakeTimers();

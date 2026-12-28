@@ -21,6 +21,7 @@ import {
   getThreadTimelineEvents,
 } from '../../event-store/timeline/linkedTimelines';
 import { hasLoadedFirstThreadPage } from '../../event-store/sdk/threadBootstrapSdk';
+import { isRowlessTimelineEvent } from '../../event-store/timeline/timelineRowTypes';
 import type { HydratedThreadCachePage, ThreadCacheCoverage } from '../../event-store/threads/types';
 import {
   hasThreadCacheBackwardGap,
@@ -481,12 +482,14 @@ export const useThreadSession = (route: ThreadRoute): ThreadSession => {
           shouldScrollToLatestOnOpen,
           threadId,
         });
-        const readTail = () => {
-          const rows = readRows();
-          // Unapplied seed events have not passed the renderer's visibility check yet.
-          const pending = threadOpenSeedSession
+        // Unapplied seed events have not passed the renderer's visibility check yet.
+        const readPendingSeed = () =>
+          threadOpenSeedSession
             .getPendingInitialEvents()
             .filter((event) => !isSilentScheduledEvent(event, room));
+        const readTail = () => {
+          const rows = readRows();
+          const pending = readPendingSeed();
           // The SDK shares relation aggregations between the room and thread timeline sets.
           const timelineSet = readTimelineSet();
           return getTailLongTextSources(
@@ -497,16 +500,23 @@ export const useThreadSession = (route: ThreadRoute): ThreadSession => {
         const hasReplyGap = shouldScrollToLatestOnOpen && threadOpenSeedSession.hasGap();
         const hasColdInitialTail =
           shouldScrollToLatestOnOpen && !hasReplyGap && hasColdLongTextSource(readTail(), mx);
-        // A matching seed can prove coverage the SDK slice alone does not have. During a click,
-        // keep that partial slice from painting before deferred work supplies the viewport's rows.
-        const seedFillsGap =
-          deferWork &&
-          shouldScrollToLatestOnOpen &&
-          !hasReplyGap &&
-          !hasColdInitialTail &&
-          threadSeedHasGap(room, threadId, []);
+        // A slice can fill the raw history window yet fold down to only a few visible rows.
+        // Don't let it consume the viewport's opening check before deferred seed rows join it.
+        const seedAddsRows = () => {
+          const thread = room.getThread(threadId);
+          const sdkIds = new Set(
+            thread ? getThreadTimelineEvents(thread).map((row) => row.getId()) : []
+          );
+          return readPendingSeed().some((row) => {
+            const id = row.getId();
+            return id !== threadId && !sdkIds.has(id) && !isRowlessTimelineEvent(row);
+          });
+        };
         const firstPaint = createThreadFirstPaintGate({
-          held: hasReplyGap || hasColdInitialTail || !!seedFillsGap,
+          held:
+            hasReplyGap ||
+            hasColdInitialTail ||
+            (deferWork === true && shouldScrollToLatestOnOpen && seedAddsRows()),
           mx,
           readTail,
           deadline: firstPaintDeadline,
