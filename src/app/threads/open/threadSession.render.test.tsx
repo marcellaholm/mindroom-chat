@@ -2094,7 +2094,7 @@ describe('the first paint of a thread', () => {
       null
     );
     thread.liveTimeline.setPaginationToken('older', Direction.Backward);
-    expect(thread.events).toHaveLength(sdkReplies.length);
+    expect(thread.events.filter((row) => row.getId() !== '$root')).toHaveLength(sdkReplies.length);
     expect(threadSeedHasGap(room, '$root', [])).toBe(!sdkHasFoldedTurn);
     expect(threadSeedHasGap(room, '$root', getThreadOpenSeedSnapshot(room, '$root'))).toBe(false);
     const foldedIds = new Set(folded.map((row) => row.getId()));
