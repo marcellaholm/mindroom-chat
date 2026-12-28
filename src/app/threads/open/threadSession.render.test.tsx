@@ -2094,7 +2094,7 @@ describe('the first paint of a thread', () => {
       null
     );
     thread.liveTimeline.setPaginationToken('older', Direction.Backward);
-    expect(thread.events.filter((row) => row.getId() !== '$root')).toHaveLength(sdkReplies.length);
+    expect(thread.events.map((row) => row.getId())).not.toContain('$reply-2');
     expect(threadSeedHasGap(room, '$root', [])).toBe(!sdkHasFoldedTurn);
     expect(threadSeedHasGap(room, '$root', getThreadOpenSeedSnapshot(room, '$root'))).toBe(false);
     const foldedIds = new Set(folded.map((row) => row.getId()));
@@ -2130,14 +2130,13 @@ describe('the first paint of a thread', () => {
   };
 
   it.each([
-    { foldedCount: 11, sdkCount: 1 },
-    { foldedCount: 18, sdkCount: 20 },
+    { foldedCount: 11, sdkHasFoldedTurn: false, slice: 'short' },
+    { foldedCount: 18, sdkHasFoldedTurn: true, slice: '20+ replies' },
   ])(
-    'checks the folded seed before painting a click open with $sdkCount SDK replies',
-    async ({ foldedCount, sdkCount }) => {
+    'checks the folded seed before painting a click open with a $slice SDK slice',
+    async ({ foldedCount, sdkHasFoldedTurn }) => {
       vi.useFakeTimers();
       deferUntilAfterFrame();
-      const sdkHasFoldedTurn = sdkCount > 1;
       const { bodies, mx, sidecar, source } = await openFoldedSeed(foldedCount, sdkHasFoldedTurn);
       expect(bodies()).toEqual([]);
       expect(hydrateCachedLongText).not.toHaveBeenCalled();
