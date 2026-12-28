@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useLayoutEffect, useMemo } from 'react';
+import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import type { MatrixEvent } from 'matrix-js-sdk';
 import { useLatestRef } from '../lib/hooks/useLatestRef';
 import type { ThreadViewportTrace } from './threadViewportTrace';
@@ -23,8 +23,8 @@ type ThreadOpeningRevealOptions = {
   scrollRef: RefObject<HTMLElement | null>;
   /** Whether the reader took the position over: a gesture, a jump, a request for older history. */
   readerTookOver: () => boolean;
-  /** Synchronously place the view before an untouched opening reveals at the end. */
-  beforeReveal?: () => void;
+  /** Place an untouched opening; return true if alignment finishes on the next frame. */
+  beforeReveal?: () => boolean | void;
   scrollOffset?: number | null;
   contentSize?: number;
   viewportSize?: number;
@@ -75,6 +75,16 @@ export const useThreadOpeningReveal = ({
 
   const beforeRevealRef = useLatestRef(beforeReveal);
   const didReveal = useViewScopedFlag(viewKey);
+  const revealFrame = useRef<number>(undefined);
+  useLayoutEffect(() => {
+    const visit = didReveal.current;
+    return () => {
+      if (revealFrame.current === undefined) return;
+      cancelAnimationFrame(revealFrame.current);
+      revealFrame.current = undefined;
+      visit.value = false;
+    };
+  }, [didReveal, viewKey]);
   const [revealed, setRevealed] = useViewScopedState(viewKey, () => !opensAtLatest);
   const lastTileIndex = useMemo(
     () => (revealed ? -1 : rows.findLastIndex((row) => !reactionOrEditEvent(row))),
@@ -103,9 +113,15 @@ export const useThreadOpeningReveal = ({
     const tookOver = readerTookOver();
     if (atEnd || tookOver) {
       didReveal.current.value = true;
-      reportReveal.current(viewKey, false, atEnd);
-      if (atEnd && !tookOver) beforeRevealRef.current?.();
-      setRevealed(true);
+      const reveal = () => {
+        revealFrame.current = undefined;
+        reportReveal.current(viewKey, false, atEnd);
+        setRevealed(true);
+      };
+      // Queue behind unread alignment, but still reveal if a newer scroll cancels it.
+      if (atEnd && !tookOver && beforeRevealRef.current?.()) {
+        revealFrame.current = requestAnimationFrame(reveal);
+      } else reveal();
     }
   }, [
     viewKey,

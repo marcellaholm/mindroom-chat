@@ -1424,6 +1424,7 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
         align: 'start',
         behavior: 'instant',
       });
+      return holdFinishUntilLatest.current.value;
     },
     readerScrolled: threadUserScrolled,
     scrollOffset: virtualizer.scrollOffset,
