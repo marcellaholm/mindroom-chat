@@ -19,7 +19,7 @@ export const useThreadOpeningLongText = ({
   mx,
   rows,
   timelineSetFor,
-  isHidden,
+  projectEvent,
   revision,
 }: {
   visit: string;
@@ -28,7 +28,7 @@ export const useThreadOpeningLongText = ({
   mx: MatrixClient;
   rows: readonly MatrixEvent[];
   timelineSetFor: (row: MatrixEvent) => Pick<EventTimelineSet, 'relations'> | undefined;
-  isHidden: (row: MatrixEvent) => boolean;
+  projectEvent?: (row: MatrixEvent) => MatrixEvent | undefined;
   revision: string;
 }) => {
   const presented = useViewScopedFlag(visit);
@@ -48,8 +48,8 @@ export const useThreadOpeningLongText = ({
     Date.now() < paint.deadline;
   const tail = useMemo(() => {
     void revision; // Relations can change without replacing the row object.
-    return checking ? getTailLongTextSources(rows, timelineSetFor, isHidden) : EMPTY_TAIL;
-  }, [checking, isHidden, revision, rows, timelineSetFor]);
+    return checking ? getTailLongTextSources(rows, timelineSetFor, projectEvent) : EMPTY_TAIL;
+  }, [checking, projectEvent, revision, rows, timelineSetFor]);
   const waitingForText = gate?.holds(tail) ?? hasColdLongTextSource(tail, mx);
 
   useLayoutEffect(() => {

@@ -99,7 +99,7 @@ export const threadSeedHasGap = (
 export const getTailLongTextSources = (
   rows: readonly MatrixEvent[],
   timelineSetFor?: (row: MatrixEvent) => Pick<EventTimelineSet, 'relations'> | undefined,
-  isHidden?: (row: MatrixEvent) => boolean
+  projectEvent: (row: MatrixEvent) => MatrixEvent | undefined = (row) => row
 ): LongTextSource[] => {
   const sources: LongTextSource[] = [];
   let scannedRows = 0;
@@ -109,11 +109,13 @@ export const getTailLongTextSources = (
     index -= 1
   ) {
     const row = rows[index]!;
-    if (isRowlessTimelineEvent(row) || isHidden?.(row)) continue;
+    if (isRowlessTimelineEvent(row)) continue;
+    const event = projectEvent(row);
+    if (!event) continue;
     scannedRows += 1;
-    const edit = getEditedEvent(row.getId() ?? '', row, timelineSetFor?.(row));
-    const source = getLongTextSource(getLatestMessageContent(row, edit));
-    if (source) sources.push({ ...source, owner: getEventAttachmentOwnerForEdit(row, edit) });
+    const edit = getEditedEvent(event.getId() ?? '', event, timelineSetFor?.(event));
+    const source = getLongTextSource(getLatestMessageContent(event, edit));
+    if (source) sources.push({ ...source, owner: getEventAttachmentOwnerForEdit(event, edit) });
   }
   return sources.reverse();
 };

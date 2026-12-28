@@ -28,7 +28,6 @@ it('cancels holds across visits and admits replacement paint without hiding show
       },
     }),
   ];
-  const visible = () => false;
   const timelineSetFor = () => undefined;
   function View({ visit, opening }: { visit: string; opening?: ThreadOpening }) {
     const { held, present } = useThreadOpeningLongText({
@@ -38,7 +37,6 @@ it('cancels holds across visits and admits replacement paint without hiding show
       mx,
       rows,
       timelineSetFor,
-      isHidden: visible,
       revision: '0',
     });
     useLayoutEffect(() => {

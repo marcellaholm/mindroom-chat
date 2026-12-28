@@ -219,7 +219,7 @@ const useRenderedThreadSession = ({
     mx,
     rows: timeline.threadEvents,
     timelineSetFor,
-    isHidden,
+    projectEvent: (row) => (isHidden(row) ? undefined : row),
     revision: String(session.snapshot.timelineRevision),
   });
   const hidden = useThreadOpeningReveal({

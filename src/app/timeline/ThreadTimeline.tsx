@@ -1148,6 +1148,14 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
       isTurnQuietMarker(event),
     [rowHiddenIds, closedBreakKeys, ignoredUsersSet, isHiddenBeforeTurnFolds, isTurnQuietMarker]
   );
+  const projectOpeningEvent = useCallback(
+    (event: MatrixEvent) => {
+      const id = event.getId() ?? '';
+      if (isOpeningRowHidden(event, id)) return undefined;
+      return attachmentSends.byAnchor.get(id)?.caption ?? event;
+    },
+    [attachmentSends.byAnchor, isOpeningRowHidden]
+  );
   const opening = session.snapshot.open.opening;
   const { held: preparingOpening, present: presentOpening } = useThreadOpeningLongText({
     visit,
@@ -1156,7 +1164,7 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
     mx,
     rows: threadEvents,
     timelineSetFor: timelineSetForRow,
-    isHidden: isOpeningRowHidden,
+    projectEvent: projectOpeningEvent,
     revision: rowDataRevision,
   });
   const openingRows = preparingOpening ? EMPTY_ROWS : threadEvents;
