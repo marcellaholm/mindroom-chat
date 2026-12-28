@@ -92,7 +92,7 @@ const sendLongReply = async (
   agent: MatrixSession,
   roomId: string,
   rootId: string,
-  { lineCount = 40, previewLength = 600 } = {}
+  { lineCount = 40, previewLength = 600, groupedCaption = false } = {}
 ) => {
   const lines = Array.from(
     { length: lineCount },
@@ -112,17 +112,34 @@ const sendLongReply = async (
     'io.mindroom.stream_status': 'completed',
     ...threadRelation(rootId),
   };
-  const sidecar = Buffer.from(JSON.stringify(full));
-  const response = await fetch(
-    `${HOMESERVER}/_matrix/media/v3/upload?filename=message-content.json`,
-    {
+  const upload = async (filename: string, mimetype: string, body: Buffer<ArrayBuffer>) => {
+    const response = await fetch(`${HOMESERVER}/_matrix/media/v3/upload?filename=${filename}`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${agent.accessToken}`, 'Content-Type': 'application/json' },
-      body: sidecar,
-    }
-  );
-  expect(response.ok).toBe(true);
-  const { content_uri: url } = (await response.json()) as { content_uri: string };
+      headers: { Authorization: `Bearer ${agent.accessToken}`, 'Content-Type': mimetype },
+      body,
+    });
+    expect(response.ok).toBe(true);
+    const { content_uri: url } = (await response.json()) as { content_uri: string };
+    return url;
+  };
+  const sidecar = Buffer.from(JSON.stringify(full));
+  const url = await upload('message-content.json', 'application/json', sidecar);
+  const submission = { id: 'ribbon-checklist', version: 2, total: 2 };
+  let anchorId: string | undefined;
+  if (groupedCaption) {
+    const filename = 'ribbon-checklist.txt';
+    const file = Buffer.from('Blue ribbon checklist.');
+    const mimetype = 'text/plain';
+    anchorId = await send(agent, roomId, {
+      msgtype: 'm.file',
+      body: filename,
+      filename,
+      info: { mimetype, size: file.length },
+      url: await upload(filename, mimetype, file),
+      'io.mindroom.submission': { ...submission, index: 0, role: 'attachment', more: true },
+      ...threadRelation(rootId),
+    });
+  }
   const preview = `${body.slice(0, previewLength)}\n\n[Message continues in attached file]`;
   const id = await send(agent, roomId, {
     msgtype: 'm.file',
@@ -137,9 +154,12 @@ const sendLongReply = async (
       preview_size: preview.length,
       is_complete_content: true,
     },
+    ...(groupedCaption && {
+      'io.mindroom.submission': { ...submission, index: 1, role: 'caption', more: false },
+    }),
     ...threadRelation(rootId),
   });
-  return { id, url };
+  return { id: anchorId ?? id, url };
 };
 
 /**
@@ -473,7 +493,7 @@ test('a thread opened after its card loads also paints once, its long reply whol
   await checkFirstOpen(page, true);
 });
 
-const checkFoldedColdOpen = async (page: Page, browserName: string) => {
+const checkFoldedColdOpen = async (page: Page, browserName: string, groupedCaption = false) => {
   test.setTimeout(180_000);
   const fixture = await createThreadRoom();
   const { reader, colleague, agent, roomId, roomName } = fixture;
@@ -491,6 +511,7 @@ const checkFoldedColdOpen = async (page: Page, browserName: string) => {
   const { id: longId, url } = await sendLongReply(agent, roomId, rootId, {
     lineCount: 9,
     previewLength: 50,
+    groupedCaption,
   });
   const after = 'Now lay out the green ribbon.';
   const afterId = await reply(colleague, after);
@@ -551,14 +572,14 @@ const checkFoldedColdOpen = async (page: Page, browserName: string) => {
     await page.waitForTimeout(SAMPLE_MS);
     const samples = await readSamples(page);
     writeFileSync(test.info().outputPath(`${phase}-frames.json`), JSON.stringify(samples));
-    if (SHOTS && browserName === 'webkit') {
+    if (!groupedCaption && SHOTS && browserName === 'webkit') {
       mkdirSync(`${SHOTS}/folded-turn-webkit`, { recursive: true });
       await page.screenshot({ path: `${SHOTS}/folded-turn-webkit/${phase}.png` });
     }
     return samples;
   };
   const stopScreencast =
-    SHOTS && browserName === 'chromium'
+    !groupedCaption && SHOTS && browserName === 'chromium'
       ? await recordScreencast(page, `${SHOTS}/folded-turn`)
       : undefined;
   const [cold, warm] = await (async () => {
@@ -623,6 +644,14 @@ test.describe('cold open above a folded turn', () => {
     { tag: '@webkit' },
     async ({ page, browserName }) => {
       await checkFoldedColdOpen(page, browserName);
+    }
+  );
+
+  test(
+    'a visible grouped caption before a folded turn keeps its text in place on cold open',
+    { tag: '@webkit' },
+    async ({ page, browserName }) => {
+      await checkFoldedColdOpen(page, browserName, true);
     }
   );
 });
