@@ -509,7 +509,7 @@ const checkFoldedColdOpen = async (page: Page, browserName: string, groupedCapti
   const before = 'Place the blue ribbon on the left.';
   const beforeId = await reply(colleague, before);
   const { id: longId, url } = await sendLongReply(agent, roomId, rootId, {
-    lineCount: 9,
+    lineCount: groupedCaption ? 5 : 9,
     previewLength: 50,
     groupedCaption,
   });
