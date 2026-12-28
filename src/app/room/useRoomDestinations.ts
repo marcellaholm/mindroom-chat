@@ -8,11 +8,13 @@ import {
   type ResolvedDestination,
 } from '../destinations/destinationRegistry';
 import {
+  openJobPanel,
   destinationNoticeAtom,
   pendingRoomDestinationAtom,
   useDestinationNavigator,
   type RoomDestinationHost,
 } from '../navigation/destinationContext';
+import { conversationKey } from '../navigation/conversationPanels';
 import { openRoomSettingsDestination } from '../navigation/roomSettingsState';
 import { openRoomDestinationDialog } from '../navigation/roomDestinationDialogs';
 import {
@@ -20,7 +22,6 @@ import {
   ROOM_TIMELINE_BESIDE_THREAD,
   useUnsavedAnswers,
 } from '../navigation/unsavedMessageAnswers';
-import { openWorkflowRunPanel, workflowRunPanelAtom } from '../navigation/workflowPanel';
 import { agentRoomState } from '../matrix/protocol/agentRoomState';
 import {
   isPassiveService,
@@ -67,6 +68,7 @@ type RoomDestinations = {
   classic: boolean;
   powerLevels: IPowerLevels;
   panels: readonly DestinationPanel[];
+  workflowRun?: string;
   visiblePanel?: string;
   request: (id: string, show: () => void, mode: PanelMode) => void;
   computer: {
@@ -103,6 +105,7 @@ export function useRoomDestinations({
   classic,
   powerLevels,
   panels,
+  workflowRun,
   visiblePanel,
   request,
   computer,
@@ -117,7 +120,7 @@ export function useRoomDestinations({
   const destinations = useDestinationNavigator();
   const { registerRoom } = destinations;
   const { controlling, controlledAgent } = computer;
-  const { dialog, showDialog } = useRoomActionDialog(`${roomId}\n${threadId ?? ''}`);
+  const { dialog, showDialog } = useRoomActionDialog(conversationKey(roomId, threadId));
   const canInvite = useRoomInviteAllowed(room, ownUserId, powerLevels);
   const subRoom = useNewSubRoomAvailability(room);
   const pinCount = usePinnedEventIds(room).length;
@@ -141,8 +144,7 @@ export function useRoomDestinations({
       )
         runs.add(job.workflow);
     }
-    const selected = store.get(workflowRunPanelAtom);
-    if (selected?.roomId === roomId && runs.has(selected.run)) return selected.run;
+    if (workflowRun && runs.has(workflowRun)) return workflowRun;
     return runs.size === 1 ? runs.values().next().value : undefined;
   };
   const findComputer = (target: ResolvedDestination, intent: DestinationRequest) => {
@@ -227,7 +229,7 @@ export function useRoomDestinations({
     const coversConversation = panel?.covers || (id === 'room/panel/canvas' && intent.fillCanvas);
     const replacesContent =
       (canvasEventId !== undefined && canvasEventId !== canvas.openId) ||
-      (run !== undefined && run !== store.get(workflowRunPanelAtom)?.run);
+      (run !== undefined && run !== workflowRun);
     if (
       panel &&
       (intent.returnToOrigin || intent.initiator === 'agent') &&
@@ -265,7 +267,7 @@ export function useRoomDestinations({
         return;
       }
       case 'room/panel/workflow': {
-        if (run) openWorkflowRunPanel(store, roomId, run, threadId ?? null, 'presentation');
+        if (run) openJobPanel(store, 'workflow', roomId, threadId ?? null, run, 'presentation');
         return;
       }
       default: {
