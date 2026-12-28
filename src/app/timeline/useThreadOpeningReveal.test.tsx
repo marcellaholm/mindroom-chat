@@ -40,7 +40,7 @@ type Props = {
   rows?: MatrixEvent[];
   geometry: Geometry;
   tookOver?: boolean;
-  beforeReveal?: () => void;
+  beforeReveal?: Parameters<typeof useThreadOpeningReveal>[0]['beforeReveal'];
 };
 
 const shown: { hidden?: boolean } = {};
@@ -105,7 +105,9 @@ describe('useThreadOpeningReveal', () => {
   });
 
   it.each([false, true])('reveals at the end (reader took over: %s)', (tookOver) => {
-    const beforeReveal = vi.fn(() => expect(shown.hidden).toBe(true));
+    const beforeReveal = vi.fn(() => {
+      expect(shown.hidden).toBe(true);
+    });
     render({ geometry: AT_TOP, beforeReveal });
     expect(beforeReveal).not.toHaveBeenCalled();
 
@@ -113,6 +115,20 @@ describe('useThreadOpeningReveal', () => {
     expect(shown.hidden).toBe(false);
     render({ geometry: AT_END, tookOver, beforeReveal });
     expect(beforeReveal).toHaveBeenCalledTimes(tookOver ? 0 : 1);
+  });
+
+  it.each([false, true])('defers unread reveal by one frame (revisited: %s)', (changedVisit) => {
+    render({ geometry: AT_END, beforeReveal: () => true });
+    expect(shown.hidden).toBe(true);
+
+    if (changedVisit) {
+      render({ viewKey: '!room|$other', geometry: AT_TOP });
+      render({ geometry: AT_TOP });
+    }
+    act(() => {
+      vi.advanceTimersToNextFrame();
+    });
+    expect(shown.hidden).toBe(changedVisit);
   });
 
   it('reads geometry only when the view, rows or virtual range can change the reveal', () => {
