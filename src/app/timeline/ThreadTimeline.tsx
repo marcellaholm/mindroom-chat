@@ -1570,7 +1570,7 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
     void membershipRevision;
     if (!findSearching) return [];
     return timelineFindEntries({
-      events: threadEvents,
+      events: openingRows,
       isSkipped: isReplyAboveRowHidden,
       continuesAfterMetadata,
       isFoldBreak: (event) => silentRuns?.breaks.has(event.getId() ?? '') === true,
@@ -1604,7 +1604,7 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
     rowDataRevision,
     silentRuns,
     threadEventIndexMap,
-    threadEvents,
+    openingRows,
     settings.messageLayout,
     voiceTranscripts.byVoiceId,
   ]);
@@ -1615,7 +1615,7 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
     priority: props.findPanePriority ?? 1,
     scrollRef,
     makeEntries: makeFindEntries,
-    events: threadEvents,
+    events: openingRows,
     timelineSetFor: timelineSetForRow,
     mx,
     encrypted: !!(
