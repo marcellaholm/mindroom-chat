@@ -127,9 +127,9 @@ const sendLongReply = async (
   const submission = { id: 'ribbon-checklist', version: 2, total: 2 };
   let anchorId: string | undefined;
   if (groupedCaption) {
-    const filename = 'ribbon-checklist.txt';
+    const filename = 'ribbon-checklist.dat';
     const file = Buffer.from('Blue ribbon checklist.');
-    const mimetype = 'text/plain';
+    const mimetype = 'application/octet-stream';
     anchorId = await send(agent, roomId, {
       msgtype: 'm.file',
       body: filename,
