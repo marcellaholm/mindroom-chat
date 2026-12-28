@@ -45,6 +45,7 @@ import { createTimelineDebugTrace } from '../diagnostics/timelineDebug';
 import { createThreadViewportTrace } from './threadViewportTrace';
 import { useThreadTimelineState } from './useThreadTimelineState';
 import { usePinnedEventIds } from '../event-store/threads/useThreadPinning';
+import { matchesServerThreadSummary } from '../event-store/cache/threadCacheSnapshot';
 import { useCachedThreadRoot } from '../event-store/sdk/cachedThreadRoots';
 import { useThreadForkPrefix } from '../threads/fork/useThreadForkPrefix';
 import { useRoomThreadForks, useThreadForks } from '../threads/fork/useThreadForks';
@@ -110,6 +111,7 @@ import { indexThreadBackgroundJobs } from '../matrix/protocol/threadBackgroundJo
 import { readableScrollBounds } from '../ui/styles/threadHeaderInset';
 import { UnreadActions } from './roomTimelineUnread';
 import { useThreadJumpToUnread } from './threadJumpToUnread';
+import { projectThreadUnreadAtOpen, useThreadUnreadAtOpen } from './threadUnreadAtOpen';
 import { getUnreadThreadOpeningRow } from './threadOpeningReply';
 import { useThreadOpeningReveal } from './useThreadOpeningReveal';
 import { useRoomActiveRuns } from '../matrix/hooks/useRoomActiveRuns';
@@ -878,6 +880,25 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
       ),
     [forkPrefixEventIds, isQuietMarkerRow, modelChanges, rowTimelineSet, threadSummaryTimeline]
   );
+  const { history } = session.snapshot;
+  const hasSyncGap =
+    history.cacheCoverage?.hasSyncGap === true && !history.backwardBoundaryConfirmed;
+  const openingUnread = useThreadUnreadAtOpen({
+    viewKey: findScopeKey,
+    room,
+    threadId,
+    thread: threadState.thread,
+    viewerId: forkAt || isLocalEchoEventId(threadId) ? undefined : viewerId,
+    tail:
+      !threadState.canPaginateThreadFront &&
+      (hasSyncGap
+        ? threadTailLoaded && 'sdk'
+        : threadTailLoaded || matchesServerThreadSummary(threadState.thread, ownThreadEvents)),
+    hasOlder: showThreadLoadOlder || (history.loadError && !history.backwardBoundaryConfirmed),
+    ownEvents: ownThreadEvents,
+    replies: ownReplies,
+    revision: rowDataRevision,
+  });
   const shelfRows = useMemo(() => {
     void rowDataRevision; // An edit can change the effective status without replacing the row.
     return {
@@ -891,6 +912,7 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
       forkStartId,
       forksByPoint,
       shownForkPoint,
+      splitGroupBefore: openingUnread?.splitGroupBefore,
       isHidden: (event: MatrixEvent) =>
         threadSummaryTimeline.hiddenEventIds.has(event.getId() ?? '') ||
         secretRequestTimeline.hiddenEventIds.has(event.getId() ?? '') ||
@@ -908,6 +930,7 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
     forkStartId,
     forksByPoint,
     shownForkPoint,
+    openingUnread?.splitGroupBefore,
     threadSummaryTimeline.hiddenEventIds,
     secretRequestTimeline.hiddenEventIds,
     isHiddenBeforeFolding,
@@ -1050,7 +1073,7 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
   const atLiveEndRef = useLatestRef(timelineAtLiveEnd);
   useThreadReadingPlace(threadReadingMemory, scrollElement, restoring, atLiveEndRef);
   const itemCount = threadEvents.length + threadLeadingOffset;
-  const threadHiddenIds = useMemo(() => {
+  const [threadHiddenIds, nonTurnHiddenIds] = useMemo(() => {
     const extra = [
       voiceTranscripts.hiddenEventIds,
       attachmentSends.hiddenEventIds,
@@ -1064,17 +1087,18 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
       pluginHiddenThreadIds,
       workflowRunShelves.hiddenEventIds,
       groupedTailIds ?? EMPTY_IDS,
-      turnFolds.view.hiddenIds,
     ];
-    if (secretRequestTimeline.hiddenEventIds.size === 0 && extra.every((s) => s.size === 0)) {
-      return approvalTimeline.hiddenEventIds;
+    let ids = approvalTimeline.hiddenEventIds;
+    if (secretRequestTimeline.hiddenEventIds.size || extra.some((set) => set.size)) {
+      const combined = new Set(ids);
+      secretRequestTimeline.hiddenEventIds.forEach((id) => {
+        if (!turnFolds.view.breaks.has(id)) combined.add(id);
+      });
+      extra.forEach((set) => set.forEach((id) => combined.add(id)));
+      ids = combined;
     }
-    const ids = new Set(approvalTimeline.hiddenEventIds);
-    secretRequestTimeline.hiddenEventIds.forEach((id) => {
-      if (!turnFolds.view.breaks.has(id)) ids.add(id);
-    });
-    extra.forEach((set) => set.forEach((id) => ids.add(id)));
-    return ids;
+    const folded = turnFolds.view.hiddenIds;
+    return [folded.size ? new Set([...ids, ...folded]) : ids, ids] as const;
   }, [
     approvalTimeline.hiddenEventIds,
     secretRequestTimeline.hiddenEventIds,
@@ -1139,6 +1163,25 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
       hiddenCanvasIds.size ? new Set([...threadHiddenIds, ...hiddenCanvasIds]) : threadHiddenIds,
     [threadHiddenIds, hiddenCanvasIds]
   );
+
+  const isClosedTurnRow = useCallback(
+    (id: string) => closedBreakKeys.has(id) || turnFolds.view.hiddenIds.has(id),
+    [closedBreakKeys, turnFolds.view.hiddenIds]
+  );
+  const isHiddenOutsideTurn = useCallback(
+    (event: MatrixEvent, id: string) =>
+      nonTurnHiddenIds.has(id) ||
+      hiddenCanvasIds.has(id) ||
+      ignoredUsersSet.has(event.getSender() ?? '') ||
+      isHiddenBeforeTurnFolds(event) ||
+      isTurnQuietMarker(event),
+    [nonTurnHiddenIds, hiddenCanvasIds, ignoredUsersSet, isHiddenBeforeTurnFolds, isTurnQuietMarker]
+  );
+  const unreadAtOpen = useMemo(
+    () => projectThreadUnreadAtOpen(openingUnread, isHiddenOutsideTurn, isClosedTurnRow),
+    [openingUnread, isHiddenOutsideTurn, isClosedTurnRow]
+  );
+  const threadUnreadId = unreadAtOpen?.covered ? unreadAtOpen.candidateId : undefined;
 
   const canvasEnabled = canvasesEnabled(useOptionalClientConfig());
   const openCanvasId = useContext(ChatUiActionContext)?.openCanvasId;
@@ -1207,6 +1250,7 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
       compactLayout: env.compactLayout,
       threadEvents,
       threadLoadOlderAt,
+      threadUnreadId,
       continuesAfterMetadata,
       turnFolds: turnFolds.view,
       silentRuns,
@@ -1235,6 +1279,7 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
     pasteAttachments,
     readingLayout,
     threadLoadOlderAt,
+    threadUnreadId,
     rowDataRevision,
     timelineSetForRow,
     showToolCalls,
@@ -1296,6 +1341,7 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
     hiddenIds: rowHiddenIds,
     turnBreaks: turnFolds.view.breaks,
     pluginAnchors: pluginGroups?.byAnchor,
+    threadUnreadId,
   });
 
   const { scrollToElement, scrollThreadEventIntoView, cancelRowJump } = useTimelineRowJumps({
@@ -1365,15 +1411,6 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
     () => !bottomFollow.isOpeningThread(visit),
     [bottomFollow, visit]
   );
-  const isOpeningRowHidden = useCallback(
-    (event: MatrixEvent, id = event.getId() ?? '') =>
-      rowHiddenIds.has(id) ||
-      closedBreakKeys.has(id) ||
-      ignoredUsersSet.has(event.getSender() ?? '') ||
-      isHiddenBeforeTurnFolds(event) ||
-      isTurnQuietMarker(event),
-    [rowHiddenIds, closedBreakKeys, ignoredUsersSet, isHiddenBeforeTurnFolds, isTurnQuietMarker]
-  );
   const renderedRows = threadEvents.length;
   useLayoutEffect(() => {
     if (renderedRows) renderTrace?.('render', null, { eventCount: renderedRows });
@@ -1393,7 +1430,7 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
         threadState.thread,
         viewerId,
         scroller,
-        isOpeningRowHidden
+        (event, id) => isClosedTurnRow(id) || isHiddenOutsideTurn(event, id)
       );
       if (!row) return;
       const { top } = readableScrollBounds(scroller);
@@ -1625,22 +1662,15 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
   });
   const unreadJump = useThreadJumpToUnread({
     visit: `${visit}|${viewMode}`,
-    room,
     threadId,
-    thread: threadState.thread,
-    viewerId,
     bare: visitOpensAtLatest && !forkAt,
-    ready: !hideOpeningThreadRows && threadTailLoaded,
-    findOpen: find.open,
-    replies: ownReplies,
-    revision: dataRevision + session.snapshot.timelineRevision,
-    isHidden: isOpeningRowHidden,
+    active: !hideOpeningThreadRows && threadTailLoaded && !find.open,
+    unread: unreadAtOpen,
     scrollElement,
     range: virtualizer.range,
-    indexOf: (id) => (threadEventIndexMap.get(id) ?? -1) + threadLeadingOffset,
-    hasOlder: showThreadLoadOlder,
-    loadOlder: threadPagination.paginateBackForFind,
-    targets: session.targets,
+    indexOf: (id) => (threadEventIndexMap.get(id) ?? -Infinity) + threadLeadingOffset,
+    loadOlder: showThreadLoadOlder ? threadPagination.paginateBackForFind : undefined,
+    queue: session.targets.queue,
   });
   useThreadAutoPaginateBack({
     scrollElement,
@@ -1869,6 +1899,7 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
         threadId,
         threadEvents,
         threadLoadOlderAt,
+        threadUnreadId,
         continuesAfterMetadata,
         threadLoadOlderNode: showThreadLoadOlder ? (
           <ThreadLoadOlderLine

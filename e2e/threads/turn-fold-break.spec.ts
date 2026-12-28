@@ -7,11 +7,16 @@ import {
   type BrowserContextOptions,
   type Page,
 } from '@playwright/test';
+import {
+  runId,
+  workflowContent,
+} from '../../src/app/messages/workflow-run/workflowRunEvents.test-utils';
 import { loginWithPassword } from '../helpers/auth';
 import {
   createPrivateRoom,
   joinRoom,
   matrixFetch,
+  postReadReceipt,
   registerAgentAccount,
   seedRoomOverviewState,
   sendRoomMessage,
@@ -24,6 +29,7 @@ import {
   registerDisposableUser,
   type DisposableUser,
 } from '../helpers/disposableAccounts';
+import { scrollBox, trackReads } from '../helpers/threadHistory';
 
 // A person asks in a thread; the agent posts five progress messages and then its answer. That
 // finished turn folds its five messages behind a break ("5 earlier messages"), which shows them
@@ -454,6 +460,95 @@ test('cards stay in view, and a wake-up from outside the thread starts its own t
     baseURL,
     'desktop'
   );
+});
+
+test('the unread divider survives when a live reply folds earlier messages', async ({ page }) => {
+  const { reader, agent, roomId, send } = await seedRoom('unread');
+  const rootId = await send(reader, { msgtype: 'm.text', body: QUESTION });
+  const reply = (previousId: string, body: string) =>
+    send(agent, { msgtype: 'm.text', body, ...inThread(rootId, previousId) });
+  const firstId = await reply(rootId, PROGRESS[0]!);
+  // The thread breaks server timestamp ties by event ID, not fixture send order.
+  await wait(5);
+  const unreadId = await reply(firstId, PROGRESS[1]!);
+  await postReadReceipt(HOMESERVER, reader.accessToken, roomId, firstId, rootId);
+
+  await loginWithPassword(page, { homeserver: HOMESERVER, ...reader });
+  await seedRoomOverviewState({ page, roomId, userId: reader.userId, viewMode: 'compact' });
+  await page.goto(`/home/${encodeURIComponent(roomId)}/`);
+  const card = page.locator(`[data-thread-root-id="${rootId}"]`);
+  await expect(card).toHaveAttribute('data-thread-unread', 'true', { timeout: 30_000 });
+  const receipts = trackReads(page)(rootId);
+  await card.click();
+
+  const box = scrollBox(page);
+  const row = (id: string) => box.locator(`[data-message-id="${id}"]`);
+  const divider = box.getByRole('separator', { name: 'New Messages' });
+  const expectDividerAt = async (id: string, soft = false) => {
+    const check = expect.configure({ soft });
+    await check(divider, 'exactly one unread divider').toHaveCount(1);
+    await check(
+      divider.locator('xpath=ancestor::*[@data-index][1]').locator(`[data-message-id="${id}"]`)
+    ).toBeVisible();
+  };
+  await expect(row(firstId)).toBeVisible();
+  await expect(row(unreadId)).toBeVisible();
+  await expect.poll(() => receipts.acknowledged).toContain(unreadId);
+  await expectDividerAt(unreadId);
+  await shot(page, 'unread-before-fold');
+
+  const liveId = await reply(unreadId, ANSWER);
+  await expect(row(liveId)).toBeVisible();
+  const pill = box.getByRole('button', { name: '2 earlier messages', exact: true });
+  await expect(pill).toBeVisible();
+  await expect(row(firstId)).toHaveCount(0);
+  await expect(row(unreadId)).toHaveCount(0);
+  await shot(page, 'unread-folded');
+  await expectDividerAt(liveId, true);
+
+  await pill.click();
+  await expect(row(firstId)).toBeVisible();
+  await expect(row(unreadId)).toBeVisible();
+  await expectDividerAt(unreadId);
+  await shot(page, 'unread-expanded');
+
+  await box.getByRole('button', { name: 'Hide 2 messages', exact: true }).click();
+  await expectDividerAt(liveId);
+});
+
+test('the unread divider separates read and unread workflow runs', async ({ page }) => {
+  const { reader, agent, roomId, send } = await seedRoom('workflow_unread');
+  const rootId = await send(reader, { msgtype: 'm.text', body: QUESTION });
+  const run = (index: number, previousId: string) =>
+    send(agent, { ...workflowContent(index, 'completed', 1), ...inThread(rootId, previousId) });
+  const readId = await run(1, rootId);
+  await wait(5); // The thread breaks server timestamp ties by event ID.
+  const unreadId = await run(2, readId);
+  await wait(5);
+  const lastId = await run(3, unreadId);
+  await postReadReceipt(HOMESERVER, reader.accessToken, roomId, readId, rootId);
+
+  await loginWithPassword(page, { homeserver: HOMESERVER, ...reader });
+  await seedRoomOverviewState({ page, roomId, userId: reader.userId, viewMode: 'compact' });
+  await page.goto(`/home/${encodeURIComponent(roomId)}/`);
+  const card = page.locator(`[data-thread-root-id="${rootId}"]`);
+  await expect(card).toHaveAttribute('data-thread-unread', 'true', { timeout: 30_000 });
+  const receipts = trackReads(page)(rootId);
+  await card.click();
+
+  const box = scrollBox(page);
+  const shelf = box.locator('[data-workflow-run-shelf]');
+  await expect(shelf).toHaveCount(1);
+  const divider = box.getByRole('separator', { name: 'New Messages' });
+  await expect(divider, 'the unread workflow shelf has a divider').toHaveCount(1);
+  await expect(
+    divider.locator('xpath=ancestor::*[@data-index][1]').locator(`[data-message-id="${unreadId}"]`)
+  ).toBeVisible();
+  await expect(box.locator(`[data-workflow-run-card="${runId(1)}"]`)).toBeVisible();
+  await shelf.locator('[data-message-disclosure-toggle]').click();
+  await expect(shelf.locator('[data-workflow-run-card]')).toHaveCount(2);
+  await expect.poll(() => receipts.acknowledged).toContain(lastId);
+  await expect(divider).toHaveCount(1);
 });
 
 for (const [form, options] of [
