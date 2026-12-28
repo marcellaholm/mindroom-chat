@@ -2622,6 +2622,7 @@
       }
     },
     "backgroundJobs": {
+      "continuedInBackground": "Proseguito in background",
       "resumed": "Ripreso",
       "jobAge": "Età dell’attività",
       "turnElapsed": "Questo turno",

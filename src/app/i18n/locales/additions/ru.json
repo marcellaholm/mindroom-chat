@@ -2681,6 +2681,7 @@
       }
     },
     "backgroundJobs": {
+      "continuedInBackground": "Продолжено в фоновом режиме",
       "resumed": "Возобновлено",
       "jobAge": "Возраст задачи",
       "turnElapsed": "Этот ход",

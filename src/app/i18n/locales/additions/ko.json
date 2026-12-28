@@ -2504,6 +2504,7 @@
       }
     },
     "backgroundJobs": {
+      "continuedInBackground": "백그라운드에서 계속됨",
       "resumed": "재개됨",
       "jobAge": "작업 경과",
       "turnElapsed": "이번 차례",

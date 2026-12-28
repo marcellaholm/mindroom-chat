@@ -2563,6 +2563,7 @@
       }
     },
     "backgroundJobs": {
+      "continuedInBackground": "पृष्ठभूमि में जारी रहा",
       "resumed": "फिर शुरू हुआ",
       "jobAge": "कार्य की आयु",
       "turnElapsed": "यह चरण",

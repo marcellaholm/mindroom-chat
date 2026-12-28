@@ -2563,6 +2563,7 @@
       }
     },
     "backgroundJobs": {
+      "continuedInBackground": "পটভূমিতে চলেছে",
       "resumed": "আবার শুরু",
       "jobAge": "কাজের বয়স",
       "turnElapsed": "এই পালা",

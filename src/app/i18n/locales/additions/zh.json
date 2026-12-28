@@ -2504,6 +2504,7 @@
       }
     },
     "backgroundJobs": {
+      "continuedInBackground": "已在后台继续",
       "resumed": "已继续",
       "jobAge": "任务时长",
       "turnElapsed": "本轮",

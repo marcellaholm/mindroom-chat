@@ -2504,6 +2504,7 @@
       }
     },
     "backgroundJobs": {
+      "continuedInBackground": "バックグラウンドで続行",
       "resumed": "再開",
       "jobAge": "ジョブ経過",
       "turnElapsed": "このターン",

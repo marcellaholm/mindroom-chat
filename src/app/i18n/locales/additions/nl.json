@@ -2563,6 +2563,7 @@
       }
     },
     "backgroundJobs": {
+      "continuedInBackground": "Op de achtergrond voortgezet",
       "resumed": "Hervat",
       "jobAge": "Taakleeftijd",
       "turnElapsed": "Deze beurt",

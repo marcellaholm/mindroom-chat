@@ -2563,6 +2563,7 @@
       }
     },
     "backgroundJobs": {
+      "continuedInBackground": "Im Hintergrund fortgesetzt",
       "resumed": "Fortgesetzt",
       "jobAge": "Jobalter",
       "turnElapsed": "Dieser Lauf",

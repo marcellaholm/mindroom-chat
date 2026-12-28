@@ -2563,6 +2563,7 @@
       }
     },
     "backgroundJobs": {
+      "continuedInBackground": "Arka planda devam etti",
       "resumed": "Sürdürüldü",
       "jobAge": "Görev yaşı",
       "turnElapsed": "Bu tur",
