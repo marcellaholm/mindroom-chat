@@ -605,11 +605,9 @@ const checkFoldedColdOpen = async (page: Page, browserName: string, groupedCapti
     ['cold', cold],
     ['warm', warm],
   ] as const) {
-    const firstMarker = frames.findIndex((frame) =>
-      frame.fold?.textTops.some((top) => top !== null)
-    );
-    expect(firstMarker, `${phase}: a frame paints text`).toBeGreaterThanOrEqual(0);
-    const painted = frames.slice(firstMarker);
+    const firstReply = frames.findIndex((frame) => frame.visible.some((id) => id !== rootId));
+    expect(firstReply, `${phase}: a frame shows replies`).toBeGreaterThanOrEqual(0);
+    const painted = frames.slice(firstReply);
     expect(painted.length, `${phase}: multiple frames paint text`).toBeGreaterThan(1);
     const first = painted[0]!;
     expect(
