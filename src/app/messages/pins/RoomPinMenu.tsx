@@ -31,7 +31,8 @@ import { shouldShowLinkFavicons } from '../../rich-text/linkFaviconPolicy';
 import { OpenDestinationLinkContext } from '../../rich-text/messageDestinationLinks';
 import { Time } from '../Time';
 import { useMentionClickHandler } from '../useMentionClickHandler';
-import { isPinnedToolApprovalEvent, renderPinnedToolApprovalEvent } from './pinnedToolApproval';
+import { renderPinnedToolApprovalEvent } from './pinnedToolApproval';
+import { isToolApprovalEvent } from '../../matrix/protocol/toolApproval';
 import { readPinRevision } from './pinContent';
 import * as css from './RoomPinMenu.css';
 
@@ -118,17 +119,13 @@ function PinnedContent({
       <MessageNotDecryptedContent />
     );
   }
-  if (isPinnedToolApprovalEvent(shown.getType())) {
-    return (
-      <>
-        {renderPinnedToolApprovalEvent(shown, {
-          ...options,
-          displayName,
-          eventId,
-          editedEvent: edit,
-        })}
-      </>
-    );
+  if (isToolApprovalEvent(shown)) {
+    return renderPinnedToolApprovalEvent(shown, {
+      ...options,
+      displayName,
+      eventId,
+      editedEvent: edit,
+    });
   }
 
   return (
