@@ -2076,7 +2076,7 @@ describe('the first paint of a thread', () => {
     vi.spyOn(mx, 'supportsThreads').mockReturnValue(true);
     const thread = room.createThread('$root', room.findEventById('$root')!, [], false, true);
     thread.initialEventsFetched = true;
-    thread.serverThreadSummary = { count: 3 + foldedCount, latest_event: latest.event as IEvent };
+    thread.serverThreadSummary = { count: 3 + foldedCount, latest_event: latest.event };
     thread.timelineSet.addEventsToTimeline([latest], true, false, thread.liveTimeline, null);
     thread.liveTimeline.setPaginationToken('older', Direction.Backward);
     const foldedIds = new Set(folded.map((row) => row.getId()));
