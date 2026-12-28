@@ -39,7 +39,7 @@ export const useThreadOpeningLongText = ({
     gate: ReturnType<typeof createThreadFirstPaintGate>;
   }>(undefined);
   const gate = gateRef.current?.paint === paint ? gateRef.current?.gate : undefined;
-  const historyPending = !opening || (opening.historyPending && !presented.current.value);
+  const historyPending = !presented.current.value && (!opening || opening.historyPending);
   const checking =
     !historyPending &&
     !presented.current.value &&
@@ -68,8 +68,9 @@ export const useThreadOpeningLongText = ({
   }, [paint, tail, waitingForText]);
 
   const present = useCallback(() => {
-    if (presented.current.viewKey !== visit || presented.current.value) return;
+    if (presented.current.viewKey !== visit) return;
     presented.current.value = true;
+    // A restarted opening owns a new paint token even though the visit stays shown.
     paint?.admit(gateRef.current?.gate.wasTried ?? neverTried);
   }, [paint, presented, visit]);
   return { held: historyPending || waitingForText, present };

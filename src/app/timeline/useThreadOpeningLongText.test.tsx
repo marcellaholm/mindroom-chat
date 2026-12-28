@@ -1,4 +1,5 @@
 import { MatrixEvent, type MatrixClient } from 'matrix-js-sdk';
+import { useLayoutEffect } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { expect, it, vi } from 'vitest';
 import { hydrateCachedLongText } from '../event-store/cache/attachmentRepository';
@@ -10,7 +11,7 @@ vi.mock('../event-store/cache/attachmentRepository', async (original) => ({
   hydrateCachedLongText: vi.fn(() => new Promise(() => undefined)),
 }));
 
-it('does not place provisional rows or reuse pending reads across same-thread visits', () => {
+it('cancels holds across visits and admits replacement paint without hiding shown rows', () => {
   const mx = {} as MatrixClient;
   const runtime = { mx } as ThreadOpening['runtime'];
   const admit = vi.fn();
@@ -30,7 +31,7 @@ it('does not place provisional rows or reuse pending reads across same-thread vi
   const visible = () => false;
   const timelineSetFor = () => undefined;
   function View({ visit, opening }: { visit: string; opening?: ThreadOpening }) {
-    const { held } = useThreadOpeningLongText({
+    const { held, present } = useThreadOpeningLongText({
       visit,
       opening,
       opensAtLatest: true,
@@ -40,6 +41,9 @@ it('does not place provisional rows or reuse pending reads across same-thread vi
       isHidden: visible,
       revision: '0',
     });
+    useLayoutEffect(() => {
+      if (!held) present();
+    }, [held, present]);
     return <div>{held ? 'held' : 'admitted'}</div>;
   }
   let renderer!: ReactTestRenderer;
@@ -58,12 +62,33 @@ it('does not place provisional rows or reuse pending reads across same-thread vi
     act(() => renderer.update(<View visit="thread|fork" />));
     expect(signal?.aborted).toBe(true);
     expect(renderer.root.findByType('div').children).toEqual(['held']);
+    const firstAdmit = vi.fn();
     act(() =>
-      renderer.update(<View visit="thread|fork" opening={{ runtime, historyPending: false }} />)
+      renderer.update(
+        <View
+          visit="thread|fork"
+          opening={{ runtime, paint: { deadline: 0, admit: firstAdmit }, historyPending: false }}
+        />
+      )
     );
     expect(renderer.root.findByType('div').children).toEqual(['admitted']);
+    expect(firstAdmit).toHaveBeenCalledOnce();
     expect(hydrate).toHaveBeenCalledOnce();
     expect(admit).not.toHaveBeenCalled();
+
+    const replacementAdmit = vi.fn();
+    act(() =>
+      renderer.update(
+        <View
+          visit="thread|fork"
+          opening={{ runtime, paint: { ...paint, admit: replacementAdmit }, historyPending: true }}
+        />
+      )
+    );
+    expect(replacementAdmit).toHaveBeenCalledOnce();
+    expect(renderer.root.findByType('div').children).toEqual(['admitted']);
+    act(() => renderer.update(<View visit="thread|fork" />));
+    expect(renderer.root.findByType('div').children).toEqual(['admitted']);
   } finally {
     act(() => renderer.unmount());
   }

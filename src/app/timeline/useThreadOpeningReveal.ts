@@ -9,7 +9,7 @@ import { useViewScopedFlag, useViewScopedState } from './roomTimelineViewScope';
 export const THREAD_REVEAL_AFTER_MS = 1_500;
 
 type ThreadOpeningRevealOptions = {
-  /** The view shown: the room and its open thread. */
+  /** The thread visit key: room, thread, target event, and fork point. */
   viewKey: string;
   trace?: ThreadViewportTrace;
   /** Whether the open thread opens at its newest reply (no target event). */
