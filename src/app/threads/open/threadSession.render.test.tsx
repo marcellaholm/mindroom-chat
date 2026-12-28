@@ -61,7 +61,7 @@ import { SILENT_SCHEDULE_RUN_EVENT_TYPE } from '../../matrix/protocol/silentSche
 import { getLongTextSource, hydrateLongTextSource } from '../../matrix/protocol/longText';
 import { holdUnsavedRoomCacheGap } from '../../event-store/cache/db/cacheStoreGap';
 import { hydrateCachedLongText } from '../../event-store/cache/attachmentRepository';
-import { THREAD_FIRST_PAINT_CAP_MS } from './threadOpenFirstPaint';
+import { THREAD_FIRST_PAINT_CAP_MS, threadSeedHasGap } from './threadOpenFirstPaint';
 import { deferred } from './test-utils/deferred';
 import * as deepTrace from '../../diagnostics/deepTrace';
 import * as nativeBridge from '../../diagnostics/nativeDiagnosticsBridge';
@@ -2074,11 +2074,13 @@ describe('the first paint of a thread', () => {
       ...folded,
     ]);
     vi.spyOn(mx, 'supportsThreads').mockReturnValue(true);
-    const thread = room.createThread('$root', room.findEventById('$root')!, [], false, true);
+    const thread = room.createThread('$root', room.findEventById('$root'), [], false, true);
     thread.initialEventsFetched = true;
     thread.serverThreadSummary = { count: 3 + foldedCount, latest_event: latest.event };
     thread.timelineSet.addEventsToTimeline([latest], true, false, thread.liveTimeline, null);
     thread.liveTimeline.setPaginationToken('older', Direction.Backward);
+    expect(threadSeedHasGap(room, '$root', [])).toBe(true);
+    expect(threadSeedHasGap(room, '$root', getThreadOpenSeedSnapshot(room, '$root'))).toBe(false);
     const foldedIds = new Set(folded.map((row) => row.getId()));
     const isHidden = (row: MatrixEvent) => foldedIds.has(row.getId());
     const timelineSetFor = () => thread.timelineSet;
