@@ -264,8 +264,8 @@ export const createPreferLiveEventMapper = (
     const liveEvent = eventId ? room.findEventById(eventId) : undefined;
     if (liveEvent) return mergeSameIdEventRevision({ liveEvent, rawEvent, mapEvent, room });
 
-    // A failed SDK decryption is pending by object identity. Borrow only an existing reader's
-    // exact encrypted revision, not another observation that happens to have the same ID.
+    // A pending SDK decryption belongs to its object. Once readable, map normally so
+    // fresh wire metadata (including SDK local age) is not masked by the old object.
     if (reader && eventId?.startsWith('$') && isReusableEncryptedWire(rawEvent, room.roomId)) {
       if (!byId) {
         byId = new Map();
@@ -277,6 +277,7 @@ export const createPreferLiveEventMapper = (
       const held = byId.get(eventId);
       if (
         held &&
+        (held.isBeingDecrypted() || held.isDecryptionFailure()) &&
         !held.status &&
         !held.isRedacted() &&
         !room.redactedBundledEdits?.has(eventId) &&
@@ -302,16 +303,20 @@ export const createThreadSeedEventMapper = (
   mx: MatrixClient,
   room: Room,
   threadId: string,
-  { decrypt = true } = {}
+  {
+    decrypt = true,
+    ownedEvents = peekThreadOpenSeedSnapshot(room, threadId),
+  }: {
+    decrypt?: boolean;
+    ownedEvents?: readonly MatrixEvent[];
+  } = {}
 ) => {
   // Capture the seed the open has shown: SDK refresh can replace it before IDB reads.
   // Network readers create their mapper after the response so they can see a newly loaded seed.
   return createPreferLiveEventMapper(room, mx.getEventMapper({ decrypt }), {
-    ownedEvents: peekThreadOpenSeedSnapshot(room, threadId),
+    ownedEvents,
     onReuse: (event) => {
-      if (decrypt && event.shouldAttemptDecryption()) {
-        void mx.decryptEventIfNeeded(event).catch(() => undefined);
-      } else if (event.isDecryptionFailure() && !event.isBeingDecrypted()) {
+      if (!event.isBeingDecrypted()) {
         // Retry the same failed object even for decrypt:false: approval awaits decryption
         // separately, and decryptEventIfNeeded can await a retry but cannot start it.
         const crypto = mx.getCrypto?.() as unknown as CryptoBackend | undefined;

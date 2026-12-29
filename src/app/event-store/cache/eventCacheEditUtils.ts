@@ -1,4 +1,11 @@
-import { EventTimelineSet, IEvent, MatrixEvent, RelationType, Room } from 'matrix-js-sdk';
+import {
+  EventStatus,
+  EventTimelineSet,
+  IEvent,
+  MatrixEvent,
+  RelationType,
+  Room,
+} from 'matrix-js-sdk';
 import { Relations } from 'matrix-js-sdk/lib/models/relations';
 import {
   cloneRawEvent,
@@ -276,6 +283,29 @@ type RelationAggregationTarget = {
   timelineSet?: EventTimelineSet;
 };
 
+// The SDK's waiter survives failed attempts. Request it once per object and owner;
+// successful decryption bypasses this guard (the SDK cannot decrypt that object again).
+const pendingCachedRelations = new WeakMap<
+  MatrixEvent,
+  WeakSet<RelationAggregationTarget['relations']>
+>();
+
+const aggregateCachedChildEvent = (
+  event: MatrixEvent,
+  { relations, timelineSet }: RelationAggregationTarget
+): void => {
+  if (
+    event.status !== EventStatus.CANCELLED &&
+    (event.isBeingDecrypted() || event.shouldAttemptDecryption())
+  ) {
+    let pending = pendingCachedRelations.get(event);
+    if (!pending) pendingCachedRelations.set(event, (pending = new WeakSet()));
+    if (pending.has(relations)) return;
+    pending.add(relations);
+  }
+  relations.aggregateChildEvent(event, timelineSet);
+};
+
 const removeMatchingAggregatedRelationEvent = (
   relations: Relations | undefined,
   eventId: string | undefined
@@ -335,9 +365,7 @@ export const reconcileRelationEventsWithAggregation = (
 
     if (eventId && seenRelationEventIds?.has(eventId)) return;
 
-    targets.forEach(({ relations, timelineSet }) => {
-      relations.aggregateChildEvent(mEvent, timelineSet);
-    });
+    targets.forEach((target) => aggregateCachedChildEvent(mEvent, target));
 
     if (eventId) {
       seenRelationEventIds?.add(eventId);

@@ -68,7 +68,10 @@ export const enqueueThreadApprovalBackfill = (
             if (seed !== indexedSeed) {
               indexedSeed = seed;
               mapPageEvent = seed
-                ? createThreadSeedEventMapper(mx, room, threadId, { decrypt: false })
+                ? createThreadSeedEventMapper(mx, room, threadId, {
+                    decrypt: false,
+                    ownedEvents: seed,
+                  })
                 : mapEvent;
             }
           }

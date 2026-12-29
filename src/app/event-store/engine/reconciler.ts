@@ -433,10 +433,6 @@ const runThreadReconcilePass = async ({
   const mapper = mx.getEventMapper();
   const preferLive = createPreferLiveEventMapper(room, mapper, {
     ownedEvents: cachedPage?.hydratedEvents,
-    onReuse: (event) => {
-      if (event.shouldAttemptDecryption())
-        void mx.decryptEventIfNeeded(event).catch(() => undefined);
-    },
   });
 
   const scan = await scanThreadRelations({

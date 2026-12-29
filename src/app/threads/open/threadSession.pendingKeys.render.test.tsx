@@ -1,6 +1,14 @@
 import 'fake-indexeddb/auto';
 import { useLayoutEffect, useMemo, useRef } from 'react';
-import { createClient, KnownMembership, type MatrixEvent, Room } from 'matrix-js-sdk';
+import {
+  createClient,
+  EventType,
+  KnownMembership,
+  type MatrixEvent,
+  MatrixEventEvent,
+  RelationType,
+  Room,
+} from 'matrix-js-sdk';
 import { DecryptionError } from 'matrix-js-sdk/lib/common-crypto/CryptoBackend';
 import { DecryptionFailureCode } from 'matrix-js-sdk/lib/crypto-api';
 import { Feature, ServerSupport } from 'matrix-js-sdk/lib/feature';
@@ -17,11 +25,13 @@ import { createRendererCleanup, threadMessage } from './test-utils/threadOpenFix
 import type { ThreadOpenRuntime } from './threadSessionTypes';
 import { useThreadSession } from './useThreadSession';
 
-it('keeps one confirmed encrypted reply from another device through Back and key arrival', async () => {
+const exerciseThreadOpen = async (mode: 'latest' | 'permalink') => {
   const roomId = '!pending-open:example.org';
   const userId = '@reader:example.org';
   const threadId = '$root';
-  const route = { roomId, threadId };
+  const targeted = mode === 'permalink';
+  const route = { roomId, threadId, ...(targeted && { eventId: '$recent' }) };
+  const opens = targeted ? 4 : 2;
   const recent = threadMessage(roomId, '$recent', 3, { threadId }).event;
   const clear = threadMessage(roomId, '$older', 2, {
     threadId,
@@ -43,7 +53,8 @@ it('keeps one confirmed encrypted reply from another device through Back and key
     unsigned: { 'm.relations': { 'm.thread': { count: 2, latest_event: recent } } },
   }).event;
   const firstPage = deferred<void>();
-  const scanPage = [deferred<void>(), deferred<void>()];
+  const scanPage = Array.from({ length: opens }, () => deferred<void>());
+  const attempts = targeted ? Array.from({ length: opens }, () => deferred<void>()) : [];
   let scanCount = 0;
   const mx = createClient({
     baseUrl: 'https://example.org',
@@ -84,10 +95,13 @@ it('keeps one confirmed encrypted reply from another device through Back and key
     mx.canSupport.set(Feature.RelationsRecursion, ServerSupport.Stable);
     const pending = new Set<MatrixEvent>();
     let hasKey = false;
+    let attempt = 0;
     const crypto = {
       decryptEvent: vi.fn(async (event: MatrixEvent) => {
         if (!hasKey) {
           pending.add(event);
+          const gate = attempts[attempt++];
+          if (gate) await gate.promise;
           throw new DecryptionError(
             DecryptionFailureCode.MEGOLM_UNKNOWN_INBOUND_SESSION_ID,
             'No key'
@@ -104,12 +118,17 @@ it('keeps one confirmed encrypted reply from another device through Back and key
       }
     });
     const mapped = new Set<MatrixEvent>();
+    let listenersAtMapping = 0;
+    const listenerCount = (event: MatrixEvent) => event.listenerCount(MatrixEventEvent.Decrypted);
     const getMapper = mx.getEventMapper.bind(mx);
     vi.spyOn(mx, 'getEventMapper').mockImplementation((options) => {
       const map = getMapper(options);
       return (raw) => {
         const event = map(raw);
-        if (event.getId() === older.event_id) mapped.add(event);
+        if (event.getId() === older.event_id) {
+          if (mapped.size === 0) listenersAtMapping = listenerCount(event);
+          mapped.add(event);
+        }
         return event;
       };
     });
@@ -132,6 +151,7 @@ it('keeps one confirmed encrypted reply from another device through Back and key
     ).toBe(true);
     room.processListedThreadRoots([mx.getEventMapper()(structuredClone(root))], true, [root]);
     const thread = room.getThread(threadId)!;
+    expect(thread.getUnfilteredTimelineSet().relations === room.relations).toBe(true);
     expect(thread.initialEventsFetched).toBe(false);
 
     const reconcile = vi.fn<ThreadOpenRuntime['reconcile']>((args) =>
@@ -207,6 +227,15 @@ it('keeps one confirmed encrypted reply from another device through Back and key
       });
       expect(view.ready()).toBe(true);
       const shown = view.event()!;
+      const gate = attempts[index];
+      if (gate) {
+        // Keep the attempt running until after the real cache append and SDK aggregation.
+        expect(shown.isBeingDecrypted()).toBe(true);
+        await act(async () => {
+          gate.resolve();
+          await shown.getDecryptionPromise();
+        });
+      }
       expect(shown.isDecryptionFailure()).toBe(true);
       if (index === 0) {
         expect(shown.getUnsigned().transaction_id).toBe(older.unsigned.transaction_id);
@@ -233,16 +262,25 @@ it('keeps one confirmed encrypted reply from another device through Back and key
       expect(pending.size === 1 && pending.has(shown)).toBe(true);
       return shown;
     };
-    const first = mount();
-    const shown = await visit(first, 0);
-    await first.unmount();
-    const reopened = mount();
-    expect(reopened.event() === shown).toBe(true);
-    expect((await visit(reopened, 1)) === shown).toBe(true);
-    // Cold read and reopen both tried decryption, without a different object or scan retry.
-    expect(crypto.decryptEvent).toHaveBeenCalledTimes(2);
+    let reopened = mount();
+    const shown = await visit(reopened, 0);
+    const afterUnmount: number[] = [];
+    for (let index = 1; index < opens; index++) {
+      await reopened.unmount();
+      afterUnmount.push(listenerCount(shown));
+      reopened = mount();
+      if (!targeted) expect(reopened.event() === shown).toBe(true);
+      expect((await visit(reopened, index)) === shown).toBe(true);
+    }
+    expect(crypto.decryptEvent).toHaveBeenCalledTimes(opens);
     expect(crypto.decryptEvent.mock.calls.every(([event]) => event === shown)).toBe(true);
 
+    const isAggregated = () =>
+      room.relations
+        .getChildEventsForEvent(threadId, RelationType.Thread, EventType.RoomMessage)
+        ?.getRelations()
+        .includes(shown) ?? false;
+    if (targeted) expect(isAggregated()).toBe(false);
     hasKey = true;
     await act(async () => {
       await Promise.all(
@@ -252,15 +290,27 @@ it('keeps one confirmed encrypted reply from another device through Back and key
     expect(reopened.event() === shown).toBe(true);
     expect(reopened.row()?.findByType('span').children).toEqual(['Readable reply']);
     expect(pending.size).toBe(0);
+    if (targeted) {
+      expect(isAggregated()).toBe(true);
+      await reopened.unmount();
+      expect(listenerCount(shown)).toBe(listenersAtMapping);
+      expect(afterUnmount).toEqual(Array(opens - 1).fill(listenersAtMapping + 1));
+    }
   } finally {
     cleanup.unmountAll();
     engine.scheduler.abortAll();
     firstPage.resolve();
     scanPage.forEach((page) => page.resolve());
+    attempts.forEach((attempt) => attempt.resolve());
     Thread.hasServerSideSupport = support;
     Thread.hasServerSideFwdPaginationSupport = forwardSupport;
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     mx.stopClient();
   }
-});
+};
+
+it.each(['latest', 'permalink'] as const)(
+  'keeps one confirmed encrypted reply through Back and key arrival (%s)',
+  exerciseThreadOpen
+);

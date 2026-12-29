@@ -9,7 +9,8 @@ import {
   UNSIGNED_MEMBERSHIP_FIELD,
   type IEvent,
 } from 'matrix-js-sdk';
-import type { CryptoBackend } from 'matrix-js-sdk/lib/common-crypto/CryptoBackend';
+import { DecryptionError, type CryptoBackend } from 'matrix-js-sdk/lib/common-crypto/CryptoBackend';
+import { DecryptionFailureCode } from 'matrix-js-sdk/lib/crypto-api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetCacheHealthForTesting } from './cacheHealth';
 import {
@@ -104,24 +105,53 @@ describe('reader fallback for an encrypted wire revision', () => {
     },
     unsigned: { transaction_id: 'confirmed-other-device', age: 10 },
   };
-  const fixture = (held = mapRawEvent(structuredClone(raw)), live?: MatrixEvent) => {
+  const fixture = (held: MatrixEvent, live?: MatrixEvent) => {
     const room = { roomId: raw.room_id, findEventById: () => live } as unknown as Room;
     const map = vi.fn(mapRawEvent);
     return { held, map, read: createPreferLiveEventMapper(room, map, { ownedEvents: [held] }) };
   };
 
-  it('reuses exact wires without transaction metadata, ignoring unsigned age', () => {
+  const failedFixture = async (wire: Partial<IEvent> = raw) => {
+    const held = mapRawEvent(structuredClone(wire));
+    await held.attemptDecryption({
+      decryptEvent: async () => {
+        throw new DecryptionError(
+          DecryptionFailureCode.MEGOLM_UNKNOWN_INBOUND_SESSION_ID,
+          'No key'
+        );
+      },
+    } as unknown as CryptoBackend);
+    expect(held.isDecryptionFailure()).toBe(true);
+    return fixture(held);
+  };
+
+  it('maps fresh age once the same indexed owner becomes readable', async () => {
+    const held = mapRawEvent(structuredClone(raw));
+    const inFlight = held.attemptDecryption({
+      decryptEvent: async () => ({
+        clearEvent: { type: 'm.room.message', content: { body: 'Readable' } },
+      }),
+    } as unknown as CryptoBackend);
+    const { read } = fixture(held);
+    expect(read(raw) === held).toBe(true);
+    await inFlight;
+
+    const fresh = read({ ...raw, unsigned: { ...raw.unsigned, age: 60_000 } });
+    expect(fresh === held).toBe(false);
+    expect(fresh.getLocalAge()).toBeGreaterThan(held.getLocalAge() + 30_000);
+  });
+
+  it('reuses exact wires without transaction metadata, ignoring unsigned age', async () => {
     const wire = { ...raw, unsigned: {} };
-    const { held, read } = fixture(mapRawEvent(structuredClone(wire)));
+    const { held, read } = await failedFixture(wire);
     expect(read({ ...wire, unsigned: { age: 20 } })).toBe(held);
   });
 
-  it('reuses confirmed history with equal transaction metadata and retains cached join evidence', () => {
-    const owner = mapRawEvent({
+  it('reuses confirmed history with equal transaction metadata and retains cached join evidence', async () => {
+    const { held, map, read } = await failedFixture({
       ...raw,
       unsigned: { ...raw.unsigned, membership: KnownMembership.Join },
     });
-    const { held, map, read } = fixture(owner);
     expect(read({ ...structuredClone(raw), unsigned: { ...raw.unsigned, age: 20 } })).toBe(held);
     expect(held.getMembershipAtEvent()).toBe(KnownMembership.Join);
     expect(map).not.toHaveBeenCalled();
@@ -143,8 +173,8 @@ describe('reader fallback for an encrypted wire revision', () => {
     { unsigned: { transaction_id: 'different-transaction' } },
     { unsigned: {} },
     { unsigned: { ...raw.unsigned, membership: KnownMembership.Join } },
-  ])('maps a new object when the wire changed: %o', (change) => {
-    const { held, map, read } = fixture();
+  ])('maps a new object when the wire changed: %o', async (change) => {
+    const { held, map, read } = await failedFixture();
     expect(read({ ...structuredClone(raw), ...change })).not.toBe(held);
     expect(map).toHaveBeenCalledTimes(1);
   });
@@ -153,24 +183,25 @@ describe('reader fallback for an encrypted wire revision', () => {
     [KnownMembership.Join, KnownMembership.Leave],
     [KnownMembership.Leave, undefined],
     [KnownMembership.Invite, undefined],
-  ])('does not discard meaningful membership: %s versus %s', (cached, incoming) => {
-    const owner = mapRawEvent({ ...raw, unsigned: { ...raw.unsigned, membership: cached } });
-    const { held, read } = fixture(owner);
+  ])('does not discard meaningful membership: %s versus %s', async (cached, incoming) => {
+    const { held, read } = await failedFixture({
+      ...raw,
+      unsigned: { ...raw.unsigned, membership: cached },
+    });
     const unsigned =
       incoming === undefined ? raw.unsigned : { ...raw.unsigned, membership: incoming };
     expect(read({ ...raw, unsigned })).not.toBe(held);
   });
 
-  it('keeps the SDK membership precedence when only a legacy membership remains', () => {
+  it('keeps the SDK membership precedence when only a legacy membership remains', async () => {
     const unsigned = {
       ...raw.unsigned,
       [UNSIGNED_MEMBERSHIP_FIELD.altName!]: KnownMembership.Leave,
     };
-    const owner = mapRawEvent({
+    const { held, read } = await failedFixture({
       ...raw,
       unsigned: { ...unsigned, membership: KnownMembership.Join },
     });
-    const { held, read } = fixture(owner);
     expect(held.getMembershipAtEvent()).toBe(KnownMembership.Join);
     expect(read({ ...raw, unsigned }).getMembershipAtEvent()).toBe(KnownMembership.Leave);
   });
@@ -190,14 +221,14 @@ describe('reader fallback for an encrypted wire revision', () => {
         'm.relations': { [RelationType.Replace]: makeRawEdit('$edit', '$target', 'new') },
       },
     },
-  ])('does not borrow an ineligible event even when the wire agrees: %o', (fields) => {
+  ])('does not borrow an ineligible event even when the wire agrees: %o', async (fields) => {
     const wire = { ...raw, ...fields };
-    const { held, read } = fixture(mapRawEvent(structuredClone(wire)));
+    const { held, read } = await failedFixture(wire);
     expect(read(wire)).not.toBe(held);
   });
 
-  it('never borrows an applied edit or a local send in place of a fresh mapping', () => {
-    const { held, read } = fixture();
+  it('never borrows an applied edit or a local send in place of a fresh mapping', async () => {
+    const { held, read } = await failedFixture();
     held.makeReplaced(mapRawEvent(makeRawEdit('$edit', '$target', 'new')));
     expect(read(raw)).not.toBe(held);
     held.makeReplaced(undefined);
@@ -229,7 +260,7 @@ describe('reader fallback for an encrypted wire revision', () => {
 
   it('heals the SDK-owned event without consulting a reader with the same ID', () => {
     const live = mapRawEvent(structuredClone(raw));
-    const { held, map, read } = fixture(undefined, live);
+    const { held, map, read } = fixture(mapRawEvent(structuredClone(raw)), live);
     const getId = vi.spyOn(held, 'getId');
     expect(read({ ...raw, unsigned: { ...raw.unsigned, age: 20 } })).toBe(live);
     expect(live.getUnsigned().age).toBe(20);
