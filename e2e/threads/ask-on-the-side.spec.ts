@@ -9,6 +9,7 @@ import {
   registerDisposableUser,
 } from '../helpers/disposableAccounts';
 import { bounds, expectPageZoom } from '../helpers/hitAreas';
+import { openMessageMenu } from '../helpers/messageMenu';
 import { standInVisualViewport } from '../helpers/keyboardViewport';
 import {
   allowActiveRunsState,
@@ -209,11 +210,26 @@ test('asks in the main column and returns to the parent', async ({ page }) => {
   await shot(page, 'desktop-after-ask');
   await parent(page).getByRole('button', { name: 'Back', exact: true }).click();
   await expect(composer(parent(page))).toHaveText('Keep this parent draft');
+  await openMessageMenu(page, row(parent(page), replyId), 'fern', false);
+  await page.getByRole('menuitem', { name: 'Fork from here', exact: true }).click();
+  await expect(page).toHaveURL(
+    (url) => url.searchParams.has('forkAt') && !url.searchParams.has('forkKind')
+  );
+  const ordinaryForkUrl = page.url();
+  await expect(ask.locator('blockquote')).toHaveCount(0);
+  await ask.fill('Keep this ordinary fork draft');
+  await page.goBack();
+  await expect(streaming).toHaveText(later);
   await selectBody(streaming);
   await askAction.click();
   await expect(ask).toBeFocused();
+  await expect(ask).not.toContainText('Keep this ordinary fork draft');
   await page.keyboard.type(question);
   await expect(ask.locator(':scope > p').last()).toHaveText(question);
+  await page.reload();
+  await expect(ask).toContainText(question, { timeout: 90_000 });
+  await expect(ask).not.toContainText('Keep this ordinary fork draft');
+  await ask.locator(':scope > p').last().click();
 
   const sent = page.waitForResponse(
     (response) =>
@@ -224,7 +240,7 @@ test('asks in the main column and returns to the parent', async ({ page }) => {
   const response = await sent;
   expect(response.ok()).toBe(true);
   expect(response.request().postDataJSON()).toMatchObject({
-    'io.mindroom.fork': { thread_id: rootId, event_id: replyId },
+    'io.mindroom.fork': { thread_id: rootId, event_id: replyId, kind: 'side' },
   });
   const { event_id: forkId } = (await response.json()) as { event_id: string };
   await expect.poll(() => new URL(page.url()).searchParams.get('threadId')).toBe(forkId);
@@ -237,6 +253,8 @@ test('asks in the main column and returns to the parent', async ({ page }) => {
   await expect(body(parent(page), replyId)).toHaveText(later);
   await expect(composer(parent(page))).toHaveText('Keep this parent draft');
   await expect(side(page)).toHaveCount(0);
+  await page.goto(ordinaryForkUrl);
+  await expect(ask).toHaveText('Keep this ordinary fork draft');
 });
 
 test('sends a quoted /leave in a fork without leaving the room', async ({ page }) => {
@@ -887,18 +905,6 @@ test.describe('on a touch phone', () => {
       await expect(quote).toHaveText(streamText);
       await expect(side(page)).toHaveCount(0);
       await shot(page, `phone-${colorScheme}-after-ask`);
-      if (colorScheme === 'light') {
-        await test.step('unencrypted fork text and quote survive a reload', async () => {
-          const input = composer(parent(page));
-          await input.locator(':scope > p').last().click();
-          await page.keyboard.insertText(question);
-          await expect(input).toContainText(question);
-          await page.reload();
-          await expect(input).toBeVisible({ timeout: 90_000 });
-          await expect(quote).toHaveText(streamText);
-          await expect(input).toContainText(question);
-        });
-      }
     });
   }
 });

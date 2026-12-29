@@ -243,8 +243,9 @@ async function openRoom({
     createParagraphElement('Keep the original plan'),
   ]);
   restoreTextToDraft(store, getRoomInputDraftKey(ME, ROOM, threadForkDraftId(REF)), [
-    createParagraphElement('Keep the unsent question'),
+    createParagraphElement('Keep the ordinary fork'),
   ]);
+  restoreTextToDraft(store, forkDraftKey, [createParagraphElement('Keep the unsent question')]);
   const nextRouter = createBrowserRouter([
     { path: '/home/:roomIdOrAlias/:eventId?', element: <Page /> },
     { path: '/threads/', element: <h1>All threads</h1> },
@@ -324,6 +325,7 @@ it.each([undefined, OTHER])(
       Array.from(draft?.querySelectorAll('blockquote > p') ?? [], (line) => line.textContent)
     ).toEqual(QUOTE.split('\n'));
     expect(draft?.textContent).toContain('Keep the unsent question');
+    expect(draft?.textContent).not.toContain('Keep the ordinary fork');
     await waitFor(() => expect(document.activeElement).toBe(draft));
     expect(screen.queryByTestId('second-thread-panel')).toBe(side);
     expect(localStorage.getItem(secondThreadStorageKey(ME))).toBe(saved);
@@ -351,7 +353,7 @@ it.each([false, true])('returns to the parent after Ask (sent: %s)', async (send
     await waitFor(() => expect(search().get('threadId')).toBe(SENT_FORK));
     expect(sentMessages).toEqual([
       expect.objectContaining({
-        'io.mindroom.fork': { thread_id: REF.threadId, event_id: REF.eventId },
+        'io.mindroom.fork': { thread_id: REF.threadId, event_id: REF.eventId, kind: 'side' },
       }),
     ]);
   }
@@ -393,7 +395,7 @@ it('hides Ask in a different-room kept thread while a fork with staged work is o
   expect(within(side).queryByRole('button', { name: 'Ask on the side' })).toBeNull();
 });
 
-const forkDraftKey = getRoomInputDraftKey(ME, ROOM, threadForkDraftId(REF));
+const forkDraftKey = getRoomInputDraftKey(ME, ROOM, threadForkDraftId({ ...REF, kind: 'side' }));
 
 async function askInComposer(encrypted: boolean) {
   await openRoom({ encrypted });

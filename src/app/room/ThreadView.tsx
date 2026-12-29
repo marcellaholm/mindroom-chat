@@ -162,17 +162,21 @@ export function ThreadView({
   const readRoom = sourceRoom ?? room;
   const isCrossRoomDraft = Boolean(sourceRoom && sourceRoom.roomId !== room.roomId);
   // A fork reads its parent only up to the point, but composes in the destination room.
+  const location = useContext(UNSAFE_LocationContext)?.location;
+  const forkKind =
+    new URLSearchParams(location?.search).get('forkKind') === 'side' ? 'side' : undefined;
   const draftForkAt = isEventId(forkAt) ? forkAt : undefined;
   const forkFrom = useMemo(
     () =>
       draftForkAt
         ? {
             ...(isCrossRoomDraft ? { roomId: readRoom.roomId } : {}),
+            ...(forkKind && { kind: 'side' as const }),
             threadId,
             eventId: draftForkAt,
           }
         : undefined,
-    [draftForkAt, isCrossRoomDraft, readRoom.roomId, threadId]
+    [draftForkAt, forkKind, isCrossRoomDraft, readRoom.roomId, threadId]
   );
   const forkDraftId = forkFrom && threadForkDraftId(forkFrom);
   const knownAgents = isCrossRoomDraft ? undefined : roomHasMindroomAgents;
@@ -285,7 +289,6 @@ export function ThreadView({
     [draft?.view, draft?.getDraftKey, forkView, pluginThread, composerWork]
   );
   const { navigateRoomThread } = useRoomNavigate();
-  const location = useContext(UNSAFE_LocationContext)?.location;
   const forkExit = location && forkFrom && getLocationRoomThreadExitTarget(location);
   const openFork = useCallback(
     (forkRootId: string) => {

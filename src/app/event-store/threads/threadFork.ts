@@ -35,6 +35,7 @@ export const threadForkContent = (
     ...(ref.roomId && ref.roomId !== targetRoomId ? { room_id: ref.roomId } : {}),
     thread_id: ref.threadId,
     event_id: ref.eventId,
+    ...(ref.kind && { kind: ref.kind }),
   },
 });
 
@@ -52,9 +53,7 @@ export const keepThreadForkRef = <T extends Record<string, unknown>>(
 
 /** The thread ID a fork draft keeps its composer text under, apart from its thread's own. */
 export const threadForkDraftId = (ref: ThreadForkRef): string =>
-  ref.roomId
-    ? `fork:${ref.roomId}:${ref.threadId}:${ref.eventId}`
-    : `fork:${ref.threadId}:${ref.eventId}`;
+  `${ref.kind === 'side' ? 'side-fork' : 'fork'}:${ref.roomId ? `${ref.roomId}:` : ''}${ref.threadId}:${ref.eventId}`;
 
 /** The thread an event belongs to: its thread root, or its own ID when it is one. */
 export const ownThreadId = (event: MatrixEvent): string | undefined =>

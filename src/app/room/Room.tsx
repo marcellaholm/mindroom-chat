@@ -370,6 +370,7 @@ function RoomContent() {
     };
   }, [forkSourceRoom, rawCrossRoomFork, room]);
   const isForkDraft = !!sameRoomForkAt || !!crossRoomFork;
+  const forkKind = search.get('forkKind') === 'side' ? 'side' : undefined;
 
   // The Full view shows no thread routes, so a link to a thread brings the threads back, as an
   // action from a thread does. A direct chat between people always shows Threads.
@@ -1059,7 +1060,7 @@ function RoomContent() {
     const fromEncryptedMessage = source.hasEncryptionStateEvent()
       ? { fromEncryptedMessage: true as const }
       : undefined;
-    const ref = { threadId: target.threadId, eventId: target.eventId };
+    const ref: ThreadForkRef = { threadId: target.threadId, eventId: target.eventId, kind: 'side' };
     const key = getRoomInputDraftKey(ownUserId, destination, threadForkDraftId(ref));
     restoreTextToDraft(store, key, [
       {
@@ -1071,11 +1072,16 @@ function RoomContent() {
       },
       createParagraphElement(),
     ]);
-    if (destination === roomId && ref.threadId === threadId && ref.eventId === sameRoomForkAt) {
+    if (
+      destination === roomId &&
+      ref.threadId === threadId &&
+      ref.eventId === sameRoomForkAt &&
+      forkKind === ref.kind
+    ) {
       focusMainThread.current?.();
       return;
     }
-    startFork({ ...ref, roomId: destination }, destination, true);
+    startFork({ ...ref, roomId: destination }, destination);
   };
   const secondSurface = shown?.id === 'thread';
   const secondShown = secondFits && secondSurface ? kept?.rootId : undefined;
