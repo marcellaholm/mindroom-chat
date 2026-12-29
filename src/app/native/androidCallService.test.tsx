@@ -60,6 +60,7 @@ const enableAndroidPlugin = () => {
 
 type FakeCallState = {
   phase: CallPhase;
+  leaving?: boolean;
   microphone: boolean;
   microphoneTrack?: { id: string };
 };
@@ -71,6 +72,9 @@ const createFakeCall = (roomId: string, roomName: string, initialState: FakeCall
   return {
     room: { roomId, name: roomName },
     getState: () => state,
+    get stopped() {
+      return state.leaving === true || state.phase === 'failed' || state.phase === 'ended';
+    },
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => {
@@ -96,15 +100,25 @@ const mountService = async (store: ReturnType<typeof createStore>) => {
   return renderer;
 };
 
-const mountRoomCall = async (phase: CallPhase) => {
+const mountRoomCall = async () => {
   const store = createStore();
-  const call = createFakeCall('!room:example', 'Standup', { phase, microphone: true });
+  const call = createFakeCall('!room:example', 'Standup', { phase: 'connected', microphone: true });
   store.set(activeCallAtom, { kind: 'room', call } as unknown as ActiveCall);
   return { call, renderer: await mountService(store) };
 };
 
 const setAppActive = (isActive: boolean) =>
   act(async () => pluginMocks.onAppStateChange?.({ isActive }));
+
+const holdNextStart = () => {
+  let finishStart!: (result: { active: boolean }) => void;
+  pluginMocks.start.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finishStart = resolve;
+    })
+  );
+  return finishStart;
+};
 
 describe('androidCallService', () => {
   beforeEach(() => {
@@ -161,7 +175,7 @@ describe('androidCallService', () => {
   });
 
   it('does nothing in AndroidCallServiceFeature outside native Android', async () => {
-    const { renderer } = await mountRoomCall('connected');
+    const { renderer } = await mountRoomCall();
     expect(pluginMocks.start).not.toHaveBeenCalled();
     expect(pluginMocks.stop).not.toHaveBeenCalled();
     act(() => renderer.unmount());
@@ -253,13 +267,8 @@ describe('androidCallService', () => {
     'serializes refreshes when another foreground event is $resume and acceptance is $accepted',
     async ({ resume, accepted, starts }) => {
       enableAndroidPlugin();
-      const { call, renderer } = await mountRoomCall('connected');
-      let finishStart!: (result: { active: boolean }) => void;
-      pluginMocks.start.mockReturnValueOnce(
-        new Promise((resolve) => {
-          finishStart = resolve;
-        })
-      );
+      const { call, renderer } = await mountRoomCall();
+      const finishStart = holdNextStart();
 
       await setAppActive(true);
       if (resume) await setAppActive(true);
@@ -271,9 +280,30 @@ describe('androidCallService', () => {
     }
   );
 
+  it('retries on foreground after rejection, but not during hangup', async () => {
+    enableAndroidPlugin();
+    const { call, renderer } = await mountRoomCall();
+    await act(async () => call.update({ microphoneTrack: { id: 'mic-track' } }));
+    pluginMocks.start.mockResolvedValue({ active: false });
+    await setAppActive(true);
+    await setAppActive(false);
+    expect(pluginMocks.start).toHaveBeenCalledTimes(2);
+    await setAppActive(true);
+    expect(pluginMocks.start).toHaveBeenCalledTimes(3);
+    expect(pluginMocks.stop).not.toHaveBeenCalled();
+
+    // Teardown clears the track while the phase is still connected.
+    await act(async () => call.update({ leaving: true, microphoneTrack: undefined }));
+    expect(pluginMocks.start).toHaveBeenCalledTimes(3);
+    await setAppActive(true);
+    expect(pluginMocks.start).toHaveBeenCalledTimes(3);
+    act(() => renderer.unmount());
+    expect(pluginMocks.stop).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['failed', 'unmount'] as const)('stops on %s after a rejected refresh', async (end) => {
     enableAndroidPlugin();
-    const { call, renderer } = await mountRoomCall('connected');
+    const { call, renderer } = await mountRoomCall();
 
     pluginMocks.start.mockResolvedValueOnce({ active: false });
     await setAppActive(true);
@@ -287,5 +317,29 @@ describe('androidCallService', () => {
     }
     act(() => renderer.unmount());
     expect(pluginMocks.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['end', 'unmount'] as const)('drops a queued refresh after %s', async (exit) => {
+    enableAndroidPlugin();
+    const { call, renderer } = await mountRoomCall();
+    const finishStart = holdNextStart();
+    await setAppActive(true);
+    await setAppActive(true); // Queued behind the held refresh.
+    expect(pluginMocks.start).toHaveBeenCalledTimes(2);
+
+    if (exit === 'end') await act(async () => call.update({ leaving: true }));
+    else act(() => renderer.unmount());
+
+    const stopsBeforeEnd = exit === 'end' ? 0 : 1;
+    expect(pluginMocks.stop).toHaveBeenCalledTimes(stopsBeforeEnd);
+    await act(async () => finishStart({ active: true }));
+    expect(pluginMocks.start).toHaveBeenCalledTimes(2);
+    if (exit === 'end') {
+      expect(pluginMocks.stop).not.toHaveBeenCalled();
+      await act(async () => call.update({ phase: 'ended' }));
+      act(() => renderer.unmount());
+    }
+    // Clean up a late acceptance without replaying the queued refresh.
+    expect(pluginMocks.stop).toHaveBeenCalledTimes(stopsBeforeEnd + 1);
   });
 });

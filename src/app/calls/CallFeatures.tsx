@@ -157,7 +157,6 @@ function AndroidCallServiceSync() {
       (originRoomId ? mx.getRoom(originRoomId)?.name : undefined) || call.room.name || undefined;
 
     const stopService = () => {
-      lastStartAccepted = false;
       if (!stopNeeded) return;
       stopNeeded = false;
       void stopAndroidCallService();
@@ -167,11 +166,11 @@ function AndroidCallServiceSync() {
       if (disposed) return;
       const state = call.getState();
       if (!isLiveCallPhase(state.phase)) {
-        queuedRetry = undefined;
-        lastAttemptKey = '';
         stopService();
         return;
       }
+      // Hangup clears the media before the phase changes. Do not retry while leaving.
+      if (call.stopped) return;
       const attemptKey = `${state.phase}:${state.microphone ? 1 : 0}:${state.microphoneTrack ? 1 : 0}`;
       if (!force && attemptKey === lastAttemptKey) return;
       if (starting) {
@@ -191,6 +190,7 @@ function AndroidCallServiceSync() {
           stopService();
           return;
         }
+        if (call.stopped) return;
         lastStartAccepted = started;
         if (queuedRetry === 'force' || (!started && queuedRetry === 'retry')) sync(true);
       });

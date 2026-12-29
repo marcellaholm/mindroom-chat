@@ -482,13 +482,19 @@ afterEach(() => {
 });
 
 describe('RoomCall leave', () => {
-  it('releases the encryption worker and the device lock when LiveKit fails to disconnect', async () => {
+  it('marks the call stopped before notifying and releases resources if disconnect fails', async () => {
     const { call } = setup({ encrypted: true });
     await call.join();
     const media = defined(mediaRooms()[0], 'the LiveKit room');
     media.disconnect.mockRejectedValueOnce(new Error('leave message not sent'));
+    const changed = vi.fn(() => call.stopped);
+    const unsubscribe = call.subscribe(changed);
 
-    await expect(call.leave()).resolves.toBeUndefined();
+    const leaving = call.leave();
+    expect(changed).toHaveLastReturnedWith(true);
+    expect(call.getState().phase).toBe('connected');
+    unsubscribe();
+    await expect(leaving).resolves.toBeUndefined();
 
     expect(defined(fakes.workers[0], 'the encryption worker').terminate).toHaveBeenCalledTimes(1);
     expect(fakes.releases[0]).toHaveBeenCalledTimes(1);
