@@ -147,47 +147,52 @@ function AndroidCallServiceSync() {
   useEffect(() => {
     if (!call) return undefined;
     let disposed = false;
-    let serviceActive = false;
+    let lastStartAccepted = false;
+    let stopNeeded = false;
     let starting = false;
-    let retryQueued = false;
+    let queuedRetry: 'retry' | 'force' | undefined;
     let lastAttemptKey = '';
 
     const getRoomName = () =>
       (originRoomId ? mx.getRoom(originRoomId)?.name : undefined) || call.room.name || undefined;
 
+    const stopService = () => {
+      lastStartAccepted = false;
+      if (!stopNeeded) return;
+      stopNeeded = false;
+      void stopAndroidCallService();
+    };
+
     const sync = (force = false) => {
       if (disposed) return;
       const state = call.getState();
       if (!isLiveCallPhase(state.phase)) {
-        retryQueued = false;
+        queuedRetry = undefined;
         lastAttemptKey = '';
-        if (serviceActive) {
-          serviceActive = false;
-          void stopAndroidCallService();
-        }
+        stopService();
         return;
       }
-      if (serviceActive) return;
       const attemptKey = `${state.phase}:${state.microphone ? 1 : 0}:${state.microphoneTrack ? 1 : 0}`;
       if (!force && attemptKey === lastAttemptKey) return;
       if (starting) {
-        retryQueued = true;
+        queuedRetry = force ? 'force' : (queuedRetry ?? 'retry');
         return;
       }
+      // The bridge acknowledges submission, not promotion, so reassert start on foreground.
+      if (!force && lastStartAccepted) return;
       starting = true;
-      retryQueued = false;
+      queuedRetry = undefined;
       lastAttemptKey = attemptKey;
       void startAndroidCallService(getRoomName()).then((started) => {
         starting = false;
+        // A rejected refresh does not stop a previously accepted service.
+        stopNeeded ||= started;
         if (disposed || !isLiveCallPhase(call.getState().phase)) {
-          if (started) void stopAndroidCallService();
+          stopService();
           return;
         }
-        serviceActive = started;
-        if (!started && retryQueued) {
-          retryQueued = false;
-          sync(true);
-        }
+        lastStartAccepted = started;
+        if (queuedRetry === 'force' || (!started && queuedRetry === 'retry')) sync(true);
       });
     };
 
@@ -201,10 +206,7 @@ function AndroidCallServiceSync() {
       disposed = true;
       unsubscribe();
       appStateHandle.then((listener) => listener.remove()).catch(() => undefined);
-      if (serviceActive) {
-        serviceActive = false;
-        void stopAndroidCallService();
-      }
+      stopService();
     };
   }, [call, mx, originRoomId]);
 

@@ -84,12 +84,34 @@ const createFakeCall = (roomId: string, roomName: string, initialState: FakeCall
   };
 };
 
+const mountService = async (store: ReturnType<typeof createStore>) => {
+  let renderer!: ReactTestRenderer;
+  await act(async () => {
+    renderer = create(
+      <Provider store={store}>
+        <AndroidCallServiceFeature />
+      </Provider>
+    );
+  });
+  return renderer;
+};
+
+const mountRoomCall = async (phase: CallPhase) => {
+  const store = createStore();
+  const call = createFakeCall('!room:example', 'Standup', { phase, microphone: true });
+  store.set(activeCallAtom, { kind: 'room', call } as unknown as ActiveCall);
+  return { call, renderer: await mountService(store) };
+};
+
+const setAppActive = (isActive: boolean) =>
+  act(async () => pluginMocks.onAppStateChange?.({ isActive }));
+
 describe('androidCallService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     pluginMocks.rooms.clear();
     pluginMocks.onAppStateChange = undefined;
-    pluginMocks.start.mockResolvedValue({ active: true });
+    pluginMocks.start.mockReset().mockResolvedValue({ active: true });
     pluginMocks.stop.mockResolvedValue(undefined);
     vi.mocked(Capacitor.isNativePlatform).mockReturnValue(false);
     vi.mocked(Capacitor.getPlatform).mockReturnValue('web');
@@ -139,22 +161,7 @@ describe('androidCallService', () => {
   });
 
   it('does nothing in AndroidCallServiceFeature outside native Android', async () => {
-    const store = createStore();
-    const call = createFakeCall('!room:example', 'General', {
-      phase: 'connected',
-      microphone: true,
-    });
-    store.set(activeCallAtom, { kind: 'room', call } as unknown as ActiveCall);
-
-    let renderer!: ReactTestRenderer;
-    await act(async () => {
-      renderer = create(
-        <Provider store={store}>
-          <AndroidCallServiceFeature />
-        </Provider>
-      );
-    });
-
+    const { renderer } = await mountRoomCall('connected');
     expect(pluginMocks.start).not.toHaveBeenCalled();
     expect(pluginMocks.stop).not.toHaveBeenCalled();
     act(() => renderer.unmount());
@@ -170,14 +177,7 @@ describe('androidCallService', () => {
       .mockResolvedValue({ active: true });
     const store = createStore();
 
-    let renderer!: ReactTestRenderer;
-    await act(async () => {
-      renderer = create(
-        <Provider store={store}>
-          <AndroidCallServiceFeature />
-        </Provider>
-      );
-    });
+    const renderer = await mountService(store);
     expect(pluginMocks.start).not.toHaveBeenCalled();
 
     const call = createFakeCall('!room:example', 'Design Sync', {
@@ -208,10 +208,16 @@ describe('androidCallService', () => {
     });
     expect(pluginMocks.start).toHaveBeenCalledTimes(3);
 
-    // Entering failed stops the foreground service.
-    await act(async () => {
-      call.update({ phase: 'failed' });
-    });
+    // Simulate promotion failing after the bridge acknowledged start, with no further native callback.
+    await setAppActive(false);
+    expect(pluginMocks.start).toHaveBeenCalledTimes(3);
+    await setAppActive(true);
+    expect(pluginMocks.start).toHaveBeenCalledTimes(4);
+    expect(pluginMocks.start).toHaveBeenLastCalledWith({ roomName: 'Design Sync' });
+
+    await act(async () => call.update({ phase: 'ended' }));
+    await setAppActive(true);
+    expect(pluginMocks.start).toHaveBeenCalledTimes(4);
     expect(pluginMocks.stop).toHaveBeenCalledTimes(1);
 
     // Agent call prefers origin room name, retries on foreground return if denied initially, and stops on unmount.
@@ -230,14 +236,56 @@ describe('androidCallService', () => {
     });
     expect(pluginMocks.start).toHaveBeenLastCalledWith({ roomName: 'Product Chat' });
 
-    await act(async () => {
-      pluginMocks.onAppStateChange?.({ isActive: true });
-    });
-    expect(pluginMocks.start).toHaveBeenCalledTimes(5);
+    await setAppActive(true);
+    expect(pluginMocks.start).toHaveBeenCalledTimes(6);
 
     await act(async () => {
       renderer.unmount();
     });
     expect(pluginMocks.stop).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { resume: false, accepted: true, starts: 2 },
+    { resume: true, accepted: true, starts: 3 },
+    { resume: false, accepted: false, starts: 3 },
+  ])(
+    'serializes refreshes when another foreground event is $resume and acceptance is $accepted',
+    async ({ resume, accepted, starts }) => {
+      enableAndroidPlugin();
+      const { call, renderer } = await mountRoomCall('connected');
+      let finishStart!: (result: { active: boolean }) => void;
+      pluginMocks.start.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishStart = resolve;
+        })
+      );
+
+      await setAppActive(true);
+      if (resume) await setAppActive(true);
+      await act(async () => call.update({ microphoneTrack: { id: 'mic-track' } }));
+      expect(pluginMocks.start).toHaveBeenCalledTimes(2);
+      await act(async () => finishStart({ active: accepted }));
+      expect(pluginMocks.start).toHaveBeenCalledTimes(starts);
+      act(() => renderer.unmount());
+    }
+  );
+
+  it.each(['failed', 'unmount'] as const)('stops on %s after a rejected refresh', async (end) => {
+    enableAndroidPlugin();
+    const { call, renderer } = await mountRoomCall('connected');
+
+    pluginMocks.start.mockResolvedValueOnce({ active: false });
+    await setAppActive(true);
+    expect(pluginMocks.start).toHaveBeenCalledTimes(2);
+    expect(pluginMocks.stop).not.toHaveBeenCalled();
+    if (end === 'failed') {
+      await act(async () => call.update({ phase: 'failed' }));
+      await setAppActive(true);
+      expect(pluginMocks.start).toHaveBeenCalledTimes(2);
+      expect(pluginMocks.stop).toHaveBeenCalledTimes(1);
+    }
+    act(() => renderer.unmount());
+    expect(pluginMocks.stop).toHaveBeenCalledTimes(1);
   });
 });
