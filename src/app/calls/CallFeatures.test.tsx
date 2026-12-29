@@ -174,6 +174,34 @@ describe('CallFeatures', () => {
     unmount();
   });
 
+  it('does not remember the call on pagehide after End starts', async () => {
+    const store = createStore();
+    const unmount = mount(store);
+    const { active, leave } = runningCall();
+    let finishLeave!: () => void;
+    const withdrawal = new Promise<void>((resolve) => {
+      finishLeave = resolve;
+    });
+    Object.defineProperty(active.call, 'stopped', { get: () => leave.mock.calls.length > 0 });
+    leave.mockReturnValue(withdrawal);
+    store.set(activeCallAtom, active);
+    const ending = active.call.leave();
+
+    try {
+      expect(store.get(activeCallAtom)).toBe(active);
+      expect(active.call.stopped).toBe(true);
+      expect(active.call.getState().phase).toBe('connected');
+      pageTransition('pagehide', false);
+      expect(sessionStorage.getItem(RESUME_KEY)).toBeNull();
+    } finally {
+      await act(async () => {
+        finishLeave();
+        await ending;
+      });
+      unmount();
+    }
+  });
+
   it('forgets a remembered call when the page comes back from the back/forward cache', () => {
     const store = createStore();
     const unmount = mount(store);

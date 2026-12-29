@@ -48,11 +48,12 @@ const sessionStore = (): Storage | undefined => {
   }
 };
 
-/** Remembers the active call as the page goes away, unless it already ended. */
+/** Remembers the active call as the page goes away, unless it is leaving or already ended. */
 export const rememberCallForResume = (mx: MatrixClient, active: ActiveCall, now = Date.now()) => {
   const deviceId = mx.getDeviceId();
   const state = active.call.getState();
-  if (!deviceId || state.phase === 'ended' || state.phase === 'failed') return;
+  if (!deviceId || active.call.stopped || state.phase === 'ended' || state.phase === 'failed')
+    return;
   const record: CallResumeRecord = {
     userId: mx.getSafeUserId(),
     deviceId,
