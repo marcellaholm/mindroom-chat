@@ -147,6 +147,36 @@ public class MindRoomCallServiceLifecycleTest {
     }
 
     @Test
+    public void failedRefreshCanRetryOnANewService() {
+        Intent first = submit(plugin, "First");
+        ServiceController<MindRoomCallService> ctl = Robolectric.buildService(MindRoomCallService.class, first).create();
+        ShadowService state = Shadow.extract(ctl.get());
+        deliver(ctl.get(), first, 1);
+        assertForeground("First");
+
+        Intent refresh = submit(plugin, "Refresh");
+        state.setThrowInStartForeground(new SecurityException("Synthetic refresh failure"));
+        deliver(ctl.get(), refresh, 2);
+        assertTrue(state.isStoppedBySelf());
+        assertEquals(2, state.getStopSelfResultId());
+        assertForeground("First");
+        ctl.destroy();
+        assertEquals(0, notifications.size());
+
+        Intent retry = submit(plugin, "Refresh");
+        ServiceController<MindRoomCallService> restarted = Robolectric.buildService(MindRoomCallService.class, retry).create();
+        ShadowService restartedState = Shadow.extract(restarted.get());
+        deliver(restarted.get(), retry, 1);
+        assertForeground("Refresh");
+        assertFalse(restartedState.isStoppedBySelf());
+        end(plugin);
+        assertTrue(restartedState.isStoppedBySelf());
+        assertEquals(1, restartedState.getStopSelfResultId());
+        restarted.destroy();
+        assertEquals(0, notifications.size());
+    }
+
+    @Test
     public void oldBridgeShutdownDoesNotEndTheReplacement() {
         Intent first = submit(plugin, "First");
         TestPlugin successor = new TestPlugin();

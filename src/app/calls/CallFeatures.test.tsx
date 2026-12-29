@@ -85,6 +85,9 @@ const runningCall = () => {
     call: {
       room: { roomId: '!call:calls.test' },
       leave,
+      get stopped() {
+        return leave.mock.calls.length > 0;
+      },
       getState: () => ({ phase: 'connected', microphone: true, camera: false, devices: {} }),
       getResumeInputs: () => ({ microphone: true, camera: false }),
     },
@@ -182,7 +185,6 @@ describe('CallFeatures', () => {
     const withdrawal = new Promise<void>((resolve) => {
       finishLeave = resolve;
     });
-    Object.defineProperty(active.call, 'stopped', { get: () => leave.mock.calls.length > 0 });
     leave.mockReturnValue(withdrawal);
     store.set(activeCallAtom, active);
     const ending = active.call.leave();

@@ -483,7 +483,7 @@ afterEach(() => {
 
 describe('RoomCall leave', () => {
   it('marks the call stopped before notifying and releases resources if disconnect fails', async () => {
-    const { call } = setup({ encrypted: true });
+    const { call, mx } = setup({ encrypted: true });
     await call.join();
     const media = defined(mediaRooms()[0], 'the LiveKit room');
     media.disconnect.mockRejectedValueOnce(new Error('leave message not sent'));
@@ -493,12 +493,16 @@ describe('RoomCall leave', () => {
     const leaving = call.leave();
     expect(changed).toHaveLastReturnedWith(true);
     expect(call.getState().phase).toBe('connected');
+    rememberCallForResume(mx, { kind: 'room', call }, 1_000);
+    expect(takeCallResume(mx, 1_500)).toBeUndefined();
     unsubscribe();
     await expect(leaving).resolves.toBeUndefined();
 
     expect(defined(fakes.workers[0], 'the encryption worker').terminate).toHaveBeenCalledTimes(1);
     expect(fakes.releases[0]).toHaveBeenCalledTimes(1);
     expect(call.getState().phase).toBe('ended');
+    rememberCallForResume(mx, { kind: 'room', call }, 1_000);
+    expect(takeCallResume(mx, 1_500)).toBeUndefined();
   });
 });
 
@@ -638,11 +642,13 @@ describe('RoomCall join', () => {
 
   it('fails for a browser without WebRTC, and lets the device lock go', async () => {
     fakes.browserSupported = false;
-    const { call, session } = setup();
+    const { call, session, mx } = setup();
 
     await call.join();
 
     expect(call.getState()).toMatchObject({ phase: 'failed', problem: 'browser' });
+    rememberCallForResume(mx, { kind: 'room', call }, 1_000);
+    expect(takeCallResume(mx, 1_500)).toBeUndefined();
     expect(session.join).not.toHaveBeenCalled();
     await settle();
     expect(fakes.releases[0]).toHaveBeenCalledTimes(1);

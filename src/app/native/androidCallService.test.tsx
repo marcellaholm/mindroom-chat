@@ -320,6 +320,7 @@ describe('androidCallService', () => {
     expect(pluginMocks.stop).not.toHaveBeenCalled();
 
     await act(async () => call.update({ phase: 'failed' }));
+    expect(pluginMocks.stop).toHaveBeenCalledTimes(1);
     await setAppActive(true);
     expect(pluginMocks.start).toHaveBeenCalledTimes(2);
     expect(pluginMocks.stop).toHaveBeenCalledTimes(1);

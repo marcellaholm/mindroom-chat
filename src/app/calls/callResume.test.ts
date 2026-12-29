@@ -79,11 +79,15 @@ const clientWith = (rooms: Room[] = [], deviceId = DEVICE) => {
   return { mx, sendStateEvent };
 };
 
-const activeCall = (state: Partial<CallState>, meta: Partial<ActiveCall> = {}): ActiveCall => ({
+const activeCall = (
+  state: Partial<Omit<CallState, 'phase'>>,
+  meta: Partial<ActiveCall> = {}
+): ActiveCall => ({
   kind: 'room',
   ...meta,
   call: {
     room: { roomId: '!call:calls.test' },
+    stopped: false,
     getResumeInputs: () => ({
       microphone: state.microphone ?? true,
       camera: state.camera ?? false,
@@ -145,13 +149,6 @@ describe('resuming a call after a reload', () => {
 
     rememberCallForResume(mx, activeCall({}), 1_000);
     expect(takeCallResume(clientWith([], 'OTHERDEVICE').mx, 1_000)).toBeUndefined();
-  });
-
-  it('remembers nothing for a call that already ended or failed', () => {
-    const { mx } = clientWith();
-    rememberCallForResume(mx, activeCall({ phase: 'ended' }), 1_000);
-    rememberCallForResume(mx, activeCall({ phase: 'failed' }), 1_000);
-    expect(takeCallResume(mx, 1_000)).toBeUndefined();
   });
 
   it('ignores a record it cannot read', () => {
