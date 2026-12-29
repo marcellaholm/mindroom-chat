@@ -6,22 +6,18 @@ import { usePanePaused } from '../lib/hooks/usePaneCollapsed';
 import { ScreenSize, useScreenSizeContext } from '../lib/hooks/useScreenSize';
 import { useMatrixClient } from '../matrix/hooks/useMatrixClient';
 import { PanelRow } from '../members/PanelRow';
-import { destinationNoticeAtom } from '../navigation/destinationContext';
+import { blockTransientDeparture } from '../navigation/destinationContext';
 import { KeptOverviewLinksContext, SecondThreadContext } from '../navigation/secondThread';
 import {
-  threadOverviewIdentity,
-  type ThreadOverviewIdentity,
-} from '../navigation/threadNavigation';
-import {
-  hasTransientWork,
   UnsavedPanelContext,
+  useAllowKeptThreadReplacement,
   useUnsavedAnswers,
 } from '../navigation/unsavedMessageAnswers';
 import { useRoomNavigate } from '../navigation/useRoomNavigate';
 import { secondThreadWidthStorageKey } from '../preferences/accountStorageKeys';
 import { settingsAtom } from '../preferences/settings';
 import { useSetting } from '../preferences/useSetting';
-import { joinPathComponent } from '../routes/pathUtils';
+import { isThreadOverviewPage } from '../routes/historyStack';
 import { usePanelSlot } from '../ui/panels/panelPresence';
 import { SecondThreadDropZone } from './SecondThreadDropZone';
 import { canReturnSecondThreadFocus, SecondThreadPanel } from './SecondThreadPanel';
@@ -35,28 +31,21 @@ import {
   useSecondThreadControl,
 } from './useSecondThread';
 
-function OverviewContent({
-  scope,
-  children,
-}: {
-  scope: ThreadOverviewIdentity;
-  children: ReactNode;
-}) {
+function OverviewContent({ children }: { children: ReactNode }) {
   const mx = useMatrixClient();
   const store = useStore();
   const unsavedWork = useUnsavedAnswers();
+  const allowKeptThreadReplacement = useAllowKeptThreadReplacement();
   const location = useLocation();
   const { navigateRoomThread } = useRoomNavigate();
   const phone = useScreenSizeContext() === ScreenSize.Mobile;
   const paused = usePanePaused();
-  const active = !paused && !!threadOverviewIdentity(mx, joinPathComponent(location));
+  const active = !paused && isThreadOverviewPage(location);
   const enabled = active && !phone;
   const second = useSecondThread({
     mx,
-    scope,
     locationKey: location.key,
     enabled,
-    retainDrafts: active,
   });
   const { thread, room, close } = second;
   const fits = useSecondThreadFits();
@@ -70,17 +59,10 @@ function OverviewContent({
   useOverviewEscapeReadReceipts(enabled && fits && !!thread, hideActivity);
 
   const requestSecond = useCallback(
-    (id: string, show: () => void) => {
-      if (hasTransientWork(store.get(unsavedWork), (owner) => owner.panel === id)) {
-        store.set(destinationNoticeAtom, 'unfinishedWork');
-        return;
-      }
-      show();
-      store.set(destinationNoticeAtom, (notice) =>
-        notice === 'unfinishedWork' ? undefined : notice
-      );
+    (_id: string, show: () => void) => {
+      if (allowKeptThreadReplacement()) show();
     },
-    [store, unsavedWork]
+    [allowKeptThreadReplacement]
   );
   const control = useSecondThreadControl(second, undefined, requestSecond);
   useOpenThreadBesideShortcut(control, () => {
@@ -93,10 +75,10 @@ function OverviewContent({
   });
 
   const expand = () => {
-    if (thread && second.allows(thread)) {
-      saveThreadReadingPlace(mx, store, thread);
-      navigateRoomThread(thread.roomId, thread.rootId, undefined, { returnToOrigin: true });
-    }
+    if (!thread || !second.allows(thread)) return;
+    if (blockTransientDeparture(store, unsavedWork, { clearStaleNotice: true })) return;
+    saveThreadReadingPlace(mx, store, thread);
+    navigateRoomThread(thread.roomId, thread.rootId, undefined, { returnToOrigin: true });
   };
   const panel = usePanelSlot(
     thread && room && fits ? (
@@ -104,7 +86,6 @@ function OverviewContent({
         key="thread"
         room={room}
         threadId={thread.rootId}
-        showRoomName
         widthKey={widthKey}
         autoFocus={second.focus}
         verified={second.verified}
@@ -148,13 +129,10 @@ function OverviewContent({
 }
 
 /** The desktop second column stays inside either overview, not around the navigation. */
-export function SecondThreadOverviewHost(props: {
-  scope: ThreadOverviewIdentity;
-  children: ReactNode;
-}) {
+export function SecondThreadOverviewHost({ children }: { children: ReactNode }) {
   return (
     <PanelRow>
-      <OverviewContent {...props} />
+      <OverviewContent>{children}</OverviewContent>
     </PanelRow>
   );
 }
