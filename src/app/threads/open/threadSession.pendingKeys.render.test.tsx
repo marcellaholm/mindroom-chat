@@ -17,7 +17,10 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { expect, it, vi } from 'vitest';
 import { getCacheProbeCounter } from '../../event-store/cache/cacheProbe';
 import { saveThreadEventsToCacheCommitted } from '../../event-store/cache/db/cacheStoreSaves';
+import * as threadReads from '../../event-store/cache/db/cacheStoreThreadReads';
+import { peekThreadOpenSeedSnapshot } from '../../event-store/cache/threadOpenSeedCache';
 import { createSyncEngine, scheduleReconcile } from '../../event-store/engine';
+import { getThreadTimelineEvents } from '../../event-store/timeline/linkedTimelines';
 import { useDecryptionRepaint } from '../../timeline/message-rendering/useDecryptionRepaint';
 import { useThreadTimelineState } from '../../timeline/useThreadTimelineState';
 import { deferred } from './test-utils/deferred';
@@ -25,7 +28,9 @@ import { createRendererCleanup, threadMessage } from './test-utils/threadOpenFix
 import type { ThreadOpenRuntime } from './threadSessionTypes';
 import { useThreadSession } from './useThreadSession';
 
-const exerciseThreadOpen = async (mode: 'latest' | 'permalink') => {
+const exerciseThreadOpen = async (mode: 'latest' | 'permalink' | 'latest-interrupted') => {
+  const interrupted = mode === 'latest-interrupted';
+  const releaseRead = deferred<void>();
   const roomId = '!pending-open:example.org';
   const userId = '@reader:example.org';
   const threadId = '$root';
@@ -255,11 +260,11 @@ const exerciseThreadOpen = async (mode: 'latest' | 'permalink') => {
       expect(getCacheProbeCounter('reconcilesNoDivergence')).toBe(noDivergence + index + 1);
       expect(room.findEventById('$older')).toBeUndefined();
       expect(view.event() === shown).toBe(true);
-      expect({ size: mapped.size, showsMapped: mapped.has(shown) }).toEqual({
-        size: 1,
-        showsMapped: true,
+      expect({ mapped: mapped.size, pending: pending.size, ownsRow: pending.has(shown) }).toEqual({
+        mapped: 1,
+        pending: 1,
+        ownsRow: true,
       });
-      expect(pending.size === 1 && pending.has(shown)).toBe(true);
       return shown;
     };
     let reopened = mount();
@@ -268,8 +273,46 @@ const exerciseThreadOpen = async (mode: 'latest' | 'permalink') => {
     for (let index = 1; index < opens; index++) {
       await reopened.unmount();
       afterUnmount.push(listenerCount(shown));
+      if (interrupted) {
+        const seed = () => peekThreadOpenSeedSnapshot(room, threadId);
+        expect(seed()?.includes(shown)).toBe(true);
+        const sdk = getThreadTimelineEvents(thread);
+        const read = threadReads.readCachedThreadSnapshot;
+        // Hold delivery of the real IndexedDB page, not the hydration or cancellation logic.
+        vi.spyOn(threadReads, 'readCachedThreadSnapshot').mockImplementationOnce(
+          async (...args) => {
+            const page = await read(...args);
+            await releaseRead.promise;
+            return page;
+          }
+        );
+        const before = getCacheProbeCounter('threadOpenSkipCacheFirstPostHydrateGuard');
+        const stalled = mount();
+        expect(stalled.event() === shown).toBe(true);
+        await act(async () => {
+          await vi.waitFor(() => expect(seed()?.includes(shown)).toBe(false));
+        });
+        const narrowed = seed();
+        expect(narrowed?.length === sdk.length && narrowed.every((e, i) => e === sdk[i])).toBe(
+          true
+        );
+        expect(stalled.ready()).toBe(false);
+        await stalled.unmount();
+        await act(async () => {
+          releaseRead.resolve();
+          await vi.waitFor(() =>
+            expect(getCacheProbeCounter('threadOpenSkipCacheFirstPostHydrateGuard')).toBe(
+              before + 1
+            )
+          );
+        });
+        expect(seed() === narrowed).toBe(true);
+        expect(reconcile).toHaveBeenCalledTimes(1);
+        expect(crypto.decryptEvent).toHaveBeenCalledTimes(1);
+        expect(pending.has(shown)).toBe(true);
+      }
       reopened = mount();
-      if (!targeted) expect(reopened.event() === shown).toBe(true);
+      if (!targeted && !interrupted) expect(reopened.event() === shown).toBe(true);
       expect((await visit(reopened, index)) === shown).toBe(true);
     }
     expect(crypto.decryptEvent).toHaveBeenCalledTimes(opens);
@@ -300,6 +343,7 @@ const exerciseThreadOpen = async (mode: 'latest' | 'permalink') => {
     cleanup.unmountAll();
     engine.scheduler.abortAll();
     firstPage.resolve();
+    releaseRead.resolve();
     scanPage.forEach((page) => page.resolve());
     attempts.forEach((attempt) => attempt.resolve());
     Thread.hasServerSideSupport = support;
@@ -314,3 +358,6 @@ it.each(['latest', 'permalink'] as const)(
   'keeps one confirmed encrypted reply through Back and key arrival (%s)',
   exerciseThreadOpen
 );
+
+it('keeps one pending reply when Back interrupts cache hydration after latest refresh', () =>
+  exerciseThreadOpen('latest-interrupted'));

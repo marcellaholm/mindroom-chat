@@ -51,7 +51,6 @@ import {
 } from '../../matrix/protocol/threadSummary';
 import { getSerializedRelationEvent, isSameSenderEditEvent } from '../../matrix/editEvent';
 import { findPlacedEvent, getLatestEdit } from '../../matrix/room';
-import { getAppliedEdit } from '../../matrix/protocol/untrustedContent';
 import { isThreadOnlyRoomActivity } from '../threads/threadRenderUtils';
 import {
   buildThreadReplyCountMap,
@@ -60,9 +59,10 @@ import {
 } from '../threads/threadUtils';
 import { mergeThreadBackfillEvents } from './threadCacheSnapshot';
 import {
-  createThreadOpenSeedPendingLookup,
+  canReusePendingEncryptedEvent,
+  findPendingThreadSeedEvent,
   getThreadOpenSeedSnapshot,
-  peekThreadOpenSeedSnapshot,
+  isReusableEncryptedWire,
   saveThreadOpenSeedSnapshot,
 } from './threadOpenSeedCache';
 import {
@@ -219,37 +219,6 @@ const sameReaderWire = (held: Partial<IEvent>, incoming: Partial<IEvent>): boole
   );
 };
 
-const isReusableEncryptedWire = (raw: Partial<IEvent>, roomId: string): boolean => {
-  const relation = raw.content?.['m.relates_to'];
-  const transactionId = raw.unsigned?.transaction_id;
-  return (
-    raw.type === 'm.room.encrypted' &&
-    raw.room_id === roomId &&
-    typeof raw.sender === 'string' &&
-    Number.isFinite(raw.origin_server_ts) &&
-    raw.state_key === undefined &&
-    raw.redacts === undefined &&
-    raw.txn_id === undefined &&
-    // A confirmed history event may carry the sender's transaction ID on another device.
-    (transactionId === undefined ||
-      (typeof transactionId === 'string' && transactionId.length > 0)) &&
-    raw.unsigned?.redacted_because === undefined &&
-    raw.unsigned?.['m.relations']?.[RelationType.Replace] === undefined &&
-    (relation === undefined || relation?.rel_type === RelationType.Thread) &&
-    typeof raw.content?.ciphertext === 'string' &&
-    typeof raw.content.session_id === 'string'
-  );
-};
-
-const canReusePendingEncryptedEvent = (room: Room, event: MatrixEvent, id: string): boolean =>
-  id.startsWith('$') &&
-  (event.isBeingDecrypted() || event.isDecryptionFailure()) &&
-  !event.status &&
-  !event.isRedacted() &&
-  !room.redactedBundledEdits?.has(id) &&
-  !getAppliedEdit(event) &&
-  isReusableEncryptedWire(event.event, room.roomId);
-
 export {
   deleteThreadEventFromCacheByEventId,
   deleteThreadEventsFromCache,
@@ -314,49 +283,22 @@ export const createPreferLiveEventMapper = (
   };
 };
 
-const createThreadSeedReuseMapper = (
+export const createThreadSeedEventMapper = (
   mx: MatrixClient,
   room: Room,
-  mapEvent: (rawEvent: Partial<IEvent>) => MatrixEvent,
-  findOwnedEvent: ReaderEventLookup
+  threadId: string,
+  decrypt = true
 ) =>
-  createPreferLiveEventMapper(room, mapEvent, {
-    findOwnedEvent,
+  createPreferLiveEventMapper(room, mx.getEventMapper({ decrypt }), {
+    findOwnedEvent: (id) => findPendingThreadSeedEvent(room, threadId, id),
     onReuse: (event) => {
       if (!event.isBeingDecrypted()) {
-        // Retry the same failed object even for decrypt:false: approval awaits decryption
-        // separately, and decryptEventIfNeeded can await a retry but cannot start it.
+        // Retry in place: decryptEventIfNeeded can await a retry but cannot start one.
         const crypto = mx.getCrypto?.() as unknown as CryptoBackend | undefined;
         if (crypto) void event.attemptDecryption(crypto, { isRetry: true }).catch(() => undefined);
       }
     },
   });
-
-export const createThreadSeedEventMapper = (mx: MatrixClient, room: Room, threadId: string) =>
-  // Capture the seed the open has shown: SDK refresh can replace it before IDB reads.
-  createThreadSeedReuseMapper(
-    mx,
-    room,
-    mx.getEventMapper({ decrypt: true }),
-    indexEncryptedReaderEvents(peekThreadOpenSeedSnapshot(room, threadId))
-  );
-
-export const createThreadDiscoverySeedEventMapper = (
-  mx: MatrixClient,
-  room: Room,
-  threadId: string
-) => {
-  const mapper = mx.getEventMapper({ decrypt: false });
-  const { unsubscribe, find } = createThreadOpenSeedPendingLookup(
-    room,
-    threadId,
-    canReusePendingEncryptedEvent
-  );
-  return {
-    unsubscribe,
-    mapEvent: createThreadSeedReuseMapper(mx, room, mapper, find),
-  };
-};
 
 type SaveThreadEventsToCache = (
   ...args: Parameters<typeof saveThreadEventsToCacheCommitted>

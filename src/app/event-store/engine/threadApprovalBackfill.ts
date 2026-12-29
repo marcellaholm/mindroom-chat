@@ -5,10 +5,8 @@ import {
   isUndecryptedApprovalCandidate,
   MINDROOM_TOOL_APPROVAL_EVENT,
 } from '../../matrix/protocol/toolApproval';
-import {
-  createPreferLiveEventMapper,
-  createThreadDiscoverySeedEventMapper,
-} from '../cache/eventRepository';
+import { createPreferLiveEventMapper, createThreadSeedEventMapper } from '../cache/eventRepository';
+import { holdThreadSeedRedactions } from '../cache/threadOpenSeedCache';
 import type { BackfillJobKind, BackfillScheduler } from './backfillScheduler';
 
 /** Why approval history is incomplete; the view names it in the app language. */
@@ -101,14 +99,17 @@ export const enqueueThreadApprovalBackfill = (
       };
       const discover = async () => {
         if (encrypted) {
-          const seed = createThreadDiscoverySeedEventMapper(mx, room, threadId);
-          // Back must detach even if the mapper is still awaiting an SDK decryption.
-          signal.addEventListener('abort', seed.unsubscribe, { once: true });
+          const release = holdThreadSeedRedactions(room, threadId);
+          signal.addEventListener('abort', release, { once: true });
           try {
-            await fetchPages(null, undefined, seed.mapEvent);
+            await fetchPages(
+              null,
+              undefined,
+              createThreadSeedEventMapper(mx, room, threadId, false)
+            );
           } finally {
-            signal.removeEventListener('abort', seed.unsubscribe);
-            seed.unsubscribe();
+            signal.removeEventListener('abort', release);
+            release();
           }
           return;
         }

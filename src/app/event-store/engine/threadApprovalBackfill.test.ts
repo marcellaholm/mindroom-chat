@@ -301,22 +301,17 @@ describe('thread approval backfill', () => {
   });
 
   it.each([
-    ['arrival in page 1', undefined, [['wide']], true],
     ['arrival in page 2', undefined, [[], ['wide']], true],
     ['narrowed in page 1', 'wide', [['narrow']], true],
-    ['narrowed before page 2', 'wide', [['narrow'], []], true],
-    ['narrowed in page 2', 'wide', [[], ['narrow']], true],
-    ['wide between pages', 'narrow', [['wide'], ['narrow'], []], true],
     ['wide only within one fetch', 'narrow', [['wide', 'narrow'], []], true],
     ['readable then omitted', 'wide', [['readable'], ['narrow'], []], false],
     ['duplicate then omitted', 'wide', [['duplicate'], ['narrow'], []], false],
     ['transient contrary row', 'wide', [['conflict', 'narrow'], []], false],
-    ['redaction then republish', 'wide', [['redacted'], ['wide'], []], false],
-    ['transient redaction then republish', 'wide', [['redacted', 'wide']], false],
+    ['redaction then a fresh stale copy', 'wide', [['redacted'], ['stale', 'narrow'], []], false],
     ['cleared then reseeded narrow', 'wide', [['clear', 'narrow']], false],
     ['clear allows a new pending seed', 'wide', [['redacted', 'clear', 'wide']], true],
     ['other Room and thread', 'narrow', [['elsewhere']], false],
-  ] as const)('uses the right seed: %s', async (_case, initial, transitions, reuse) => {
+  ] as const)('uses the right seed: %s', async (scenario, initial, transitions, reuse) => {
     const { mx, room, scheduler } = setup();
     vi.spyOn(room, 'hasEncryptionStateEvent').mockReturnValue(true);
     const card = cardOf(original.type);
@@ -334,11 +329,13 @@ describe('thread approval backfill', () => {
       ...structuredClone(wire),
       unsigned: { ...wire.unsigned, membership: KnownMembership.Join, age: 10 },
     });
+    const noKey = new DecryptionError(
+      DecryptionFailureCode.MEGOLM_UNKNOWN_INBOUND_SESSION_ID,
+      'No key'
+    );
     const decryptEvent = vi
       .fn<CryptoBackend['decryptEvent']>()
-      .mockRejectedValueOnce(
-        new DecryptionError(DecryptionFailureCode.MEGOLM_UNKNOWN_INBOUND_SESSION_ID, 'No key')
-      )
+      .mockRejectedValueOnce(noKey)
       .mockResolvedValue({ clearEvent: card });
     const crypto = { decryptEvent } as unknown as CryptoBackend;
     vi.spyOn(mx, 'getCrypto').mockReturnValue(crypto);
@@ -360,6 +357,15 @@ describe('thread approval backfill', () => {
     await readable.attemptDecryption({
       decryptEvent: async () => ({ clearEvent: card }),
     } as unknown as CryptoBackend);
+    const stale = new MatrixEvent(structuredClone(wire));
+    if (scenario === 'redaction then a fresh stale copy') {
+      await stale.attemptDecryption({
+        decryptEvent: async () => {
+          throw noKey;
+        },
+      } as unknown as CryptoBackend);
+      expect(stale.isDecryptionFailure()).toBe(true);
+    }
     const snapshots = {
       narrow: [recent],
       wide: [recent, reply],
@@ -367,43 +373,37 @@ describe('thread approval backfill', () => {
       duplicate: [recent, reply, reply],
       conflict: [recent, new MatrixEvent(card)],
       redacted: [recent, new MatrixEvent(redacted(card).unsigned.redacted_because)],
+      stale: [recent, stale],
     };
     if (initial) saveThreadOpenSeedSnapshot(room, threadId, snapshots[initial]);
-    const pages = transitions.map(() => deferred<{ chunk: IEvent[]; next_batch?: string }>());
-    const fetch = vi
-      .spyOn(mx, 'fetchRelations')
-      .mockImplementation(async (_room, _target, relation, _type, opts) =>
-        relation === RelationType.Thread ? pages[Number(opts?.from ?? 0)]!.promise : { chunk: [] }
-      );
-    const job = enqueueThreadApprovalBackfill(mx, scheduler, roomId, threadId);
-    try {
-      for (const [i, steps] of transitions.entries()) {
-        await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(i + 1));
-        for (const step of steps) {
+    vi.spyOn(mx, 'fetchRelations').mockImplementation(
+      async (_room, _target, relation, _type, opts) => {
+        if (relation !== RelationType.Thread) return { chunk: [] };
+        const page = Number(opts?.from ?? 0);
+        for (const step of transitions[page]!) {
           if (step === 'clear') clearRoomThreadOpenSeedSnapshots(room);
           else if (step === 'elsewhere') {
-            const other = new Room(roomId, mx, '@alice:example.org');
-            saveThreadOpenSeedSnapshot(other, threadId, snapshots.wide);
+            saveThreadOpenSeedSnapshot(
+              new Room(roomId, mx, '@alice:example.org'),
+              threadId,
+              snapshots.wide
+            );
             saveThreadOpenSeedSnapshot(room, '$other', snapshots.wide);
           } else saveThreadOpenSeedSnapshot(room, threadId, snapshots[step]);
-          await Promise.resolve();
         }
-        pages[i]!.resolve(
-          i + 1 === pages.length
-            ? { chunk: [wire] }
-            : { chunk: [{ ...recentWire, event_id: `$newer-${i}` }], next_batch: `${i + 1}` }
-        );
+        return page + 1 === transitions.length
+          ? { chunk: [wire] }
+          : { chunk: [{ ...recentWire, event_id: `$newer-${page}` }], next_batch: `${page + 1}` };
       }
-      const result = await job;
-      expect(result.error).toBeUndefined();
-      expect(result.events).toHaveLength(1);
-      expect(result.events[0] === reply).toBe(reuse);
-      expect(result.repairedEventIds).toEqual([original.event_id]);
-      expect(decryptEvent).toHaveBeenCalledTimes(2);
-      expect(decryptEvent.mock.calls[1]?.[0] === reply).toBe(reuse);
-    } finally {
-      for (const page of pages) page.resolve({ chunk: [] });
-    }
+    );
+    const result = await enqueueThreadApprovalBackfill(mx, scheduler, roomId, threadId);
+    expect(result.error).toBeUndefined();
+    expect(result.events).toHaveLength(1);
+    expect(result.events[0] === reply).toBe(reuse);
+    expect(result.events[0] === stale).toBe(false);
+    expect(result.repairedEventIds).toEqual([original.event_id]);
+    expect(decryptEvent).toHaveBeenCalledTimes(2);
+    expect(decryptEvent.mock.calls[1]?.[0] === reply).toBe(reuse);
   });
 
   it.each(['discovery page', 'repair', 'retained event', 'retained decryption'] as const)(
@@ -458,51 +458,6 @@ describe('thread approval backfill', () => {
         }
       } finally {
         release.resolve();
-      }
-    }
-  );
-
-  it.each(['Back during decryption', 'completion', 'fetch error'] as const)(
-    'unsubscribes from the seed on %s',
-    async (exit) => {
-      const { mx, room, scheduler } = setup();
-      vi.spyOn(room, 'hasEncryptionStateEvent').mockReturnValue(true);
-      const page = deferred<{ chunk: IEvent[] }>();
-      const decrypting = deferred<void>();
-      const releaseDecrypt = deferred<void>();
-      const fetch = vi.spyOn(mx, 'fetchRelations').mockReturnValue(page.promise);
-      vi.spyOn(mx, 'decryptEventIfNeeded').mockImplementationOnce(() => {
-        decrypting.resolve();
-        return releaseDecrypt.promise;
-      });
-      const job = enqueueThreadApprovalBackfill(mx, scheduler, roomId, threadId).catch(
-        () => undefined
-      );
-      const reply = new MatrixEvent({ ...original, type: 'm.room.encrypted' });
-      const visited = vi.spyOn(reply, 'isBeingDecrypted').mockImplementationOnce(() => {
-        throw new Error('Only the seed subscriber reads this');
-      });
-      const publish = () => saveThreadOpenSeedSnapshot(room, threadId, [reply]);
-      try {
-        await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
-        expect(publish).not.toThrow();
-        expect(visited).toHaveBeenCalledOnce();
-        if (exit === 'Back during decryption') {
-          page.resolve({ chunk: [original] });
-          await decrypting.promise;
-          expect(scheduler.abort(roomId, threadId, 'thread-approvals')).toBe(true);
-        } else {
-          if (exit === 'fetch error') page.reject(new Error('Unavailable'));
-          else page.resolve({ chunk: [] });
-          await job;
-        }
-        visited.mockClear();
-        publish();
-        expect(visited).not.toHaveBeenCalled();
-      } finally {
-        page.resolve({ chunk: [] });
-        releaseDecrypt.resolve();
-        await job;
       }
     }
   );
