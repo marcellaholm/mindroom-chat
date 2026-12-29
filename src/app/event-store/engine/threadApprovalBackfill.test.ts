@@ -22,6 +22,7 @@ import {
 
 const roomId = '!room:example.org';
 const threadId = '$thread';
+const stoppedHistory = { events: [], repairedEventIds: [], error: 'unloadable' };
 const original = {
   room_id: roomId,
   event_id: '$approval',
@@ -106,7 +107,6 @@ it('refreshes an omitted retained origin to recover a missed redaction', async (
   ]);
   expect(fetch).toHaveBeenCalledWith(roomId, '$approval', {
     abortSignal: expect.any(AbortSignal),
-    localTimeoutMs: 15_000,
   });
   expect(result.events[0]!.isRedacted()).toBe(true);
   expect(collectThreadApprovals([retained, ...result.events], roomId, threadId)).toEqual([]);
@@ -218,7 +218,6 @@ describe('thread approval backfill', () => {
           dir: Direction.Backward,
           limit: 100,
           abortSignal: expect.any(AbortSignal),
-          localTimeoutMs: 15_000,
         },
       ],
     ]);
@@ -448,7 +447,7 @@ describe('thread approval backfill', () => {
         await started.promise;
         mx.store.storeRoom(new Room(roomId, mx, '@alice:example.org'));
         release.resolve();
-        await expect(job).resolves.toEqual({ events: [], repairedEventIds: [] });
+        await expect(job).resolves.toEqual(stoppedHistory);
         expect(relations).toHaveBeenCalledTimes(
           stage === 'discovery page' || stage === 'repair' ? 2 : 3
         );
@@ -519,23 +518,25 @@ describe('thread approval backfill', () => {
     expect(result.events.length).toBeGreaterThan(0);
     expect(fetch).toHaveBeenCalledTimes(2);
   });
-  it('stops before another request after a running job is cancelled', async () => {
+  it('reports unloadable history when an external abort interrupts partial discovery', async () => {
     const { mx, room, scheduler } = setup();
     vi.spyOn(room, 'hasEncryptionStateEvent').mockReturnValue(true);
-    let release!: (value: { chunk: (typeof original)[]; next_batch: string }) => void;
-    const fetch = vi.spyOn(mx, 'fetchRelations').mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          release = resolve;
-        })
-    );
+    const card = cardOf(original.type);
+    const page = deferred<{ chunk: IEvent[]; next_batch?: string }>();
+    const fetch = vi
+      .spyOn(mx, 'fetchRelations')
+      .mockResolvedValueOnce({ chunk: [card], next_batch: 'more' })
+      .mockReturnValue(page.promise);
     const job = enqueueThreadApprovalBackfill(mx, scheduler, roomId, threadId);
-    const outcome = job.catch(() => undefined);
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
-    scheduler.abort(roomId, threadId, 'thread-approvals');
-    release({ chunk: [original], next_batch: 'more' });
-    await outcome;
-    expect(fetch).toHaveBeenCalledOnce();
+    try {
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+      expect(scheduler.abort(roomId, threadId, 'thread-approvals')).toBe(true);
+      page.resolve({ chunk: [], next_batch: 'older' });
+      await expect(job).resolves.toEqual(stoppedHistory);
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      page.resolve({ chunk: [] });
+    }
   });
 
   it.each(['discovery', 'retained by ID'] as const)(
@@ -579,11 +580,12 @@ describe('thread approval backfill', () => {
             }).toEqual({
               transportAborted: true,
               schedulerAborted: true,
-              timeout: 15_000,
+              timeout: undefined,
               requests: beforeBack + 1,
             }),
           { timeout: 500 }
         );
+        await expect(first).resolves.toEqual(stoppedHistory);
         await expect(replacement).resolves.toEqual({ events: [], repairedEventIds: [] });
       } finally {
         stalled.resolve(Response.json(byId ? original : { chunk: [] }));

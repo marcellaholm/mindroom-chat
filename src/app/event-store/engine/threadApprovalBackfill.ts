@@ -11,8 +11,6 @@ import {
 } from '../cache/eventRepository';
 import type { BackfillJobKind, BackfillScheduler } from './backfillScheduler';
 
-const APPROVAL_REQUEST_TIMEOUT_MS = 15_000;
-
 /** Why approval history is incomplete; the view names it in the app language. */
 export type ThreadApprovalHistoryError = 'unavailable' | 'undecryptable' | 'unloadable';
 
@@ -45,8 +43,8 @@ export const enqueueThreadApprovalBackfill = (
       if (!room) return { events: collected, repairedEventIds, error: 'unavailable' };
       let roomReplaced = false;
       const shouldStop = () => signal.aborted || (roomReplaced ||= mx.getRoom(roomId) !== room);
-      const stopped = { events: [], repairedEventIds: [] };
-      const requestOptions = { abortSignal: signal, localTimeoutMs: APPROVAL_REQUEST_TIMEOUT_MS };
+      // The provider can still be mounted after external cancellation or Room replacement.
+      const stopped = { events: [], repairedEventIds: [], error: 'unloadable' as const };
       const mapEvent = createPreferLiveEventMapper(room, mx.getEventMapper({ decrypt: false }));
       const encrypted = room.hasEncryptionStateEvent();
       const fetchPages = async (
@@ -64,7 +62,7 @@ export const enqueueThreadApprovalBackfill = (
           const page = await mx.fetchRelations(roomId, target, relation, eventType, {
             dir: Direction.Backward,
             limit: 100,
-            ...requestOptions,
+            abortSignal: signal,
             ...(from ? { from } : {}),
           });
           if (shouldStop()) return;
@@ -163,7 +161,7 @@ export const enqueueThreadApprovalBackfill = (
             (relation?.rel_type !== RelationType.Replace || !repairIds.has(relation.event_id))
           )
             continue;
-          const raw = await mx.fetchRoomEvent(roomId, id, requestOptions);
+          const raw = await mx.fetchRoomEvent(roomId, id, { abortSignal: signal });
           if (shouldStop()) return stopped;
           const refreshed = mapEvent({ ...raw, room_id: roomId });
           await mx.decryptEventIfNeeded(refreshed);
