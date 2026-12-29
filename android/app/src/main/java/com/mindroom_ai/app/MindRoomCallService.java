@@ -1,8 +1,10 @@
 package com.mindroom_ai.app;
 
+import android.app.ActivityManager;
 import android.app.Notification;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
@@ -11,7 +13,6 @@ import android.os.IBinder;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.ServiceCompat;
 import com.getcapacitor.Logger;
-import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -29,7 +30,7 @@ public class MindRoomCallService extends Service {
     static final int MAX_ROOM_NAME_LENGTH = 80;
 
     private static final String EXTRA_REQUEST = "request";
-    private record Start(Object owner, String request, String roomName) {}
+    private record Start(Object owner, String request) {}
 
     // All submissions, cancellation, and delivery bookkeeping share this class's lock.
     private static Start wanted;
@@ -37,17 +38,32 @@ public class MindRoomCallService extends Service {
     private int promotedStartId;
 
     static synchronized boolean submitStart(Context context, Intent intent, Object caller) {
-        String roomName = intent.getStringExtra(EXTRA_ROOM_NAME);
-        // A same-title reassertion must not risk a new promotion of a healthy service.
-        if (promoted != null && wanted != null && wanted.owner() == caller && Objects.equals(wanted.roomName(), roomName)) {
+        // Reassert a lost promotion, but do not re-promote a healthy service just to rename it.
+        if (promoted != null && wanted != null && wanted.owner() == caller && isForeground(context)) {
             return true;
         }
         String next = UUID.randomUUID().toString();
         intent.putExtra(EXTRA_REQUEST, next);
         if (context.startForegroundService(intent) == null) return false;
-        wanted = new Start(caller, next, roomName);
+        wanted = new Start(caller, next);
         promoted = null;
         return true;
+    }
+
+    // Android still reports own services through this API, including demotion without destruction.
+    @SuppressWarnings("deprecation")
+    private static boolean isForeground(Context context) {
+        try {
+            ActivityManager manager = context.getSystemService(ActivityManager.class);
+            if (manager == null) return false;
+            ComponentName component = new ComponentName(context, MindRoomCallService.class);
+            for (ActivityManager.RunningServiceInfo info : manager.getRunningServices(Integer.MAX_VALUE)) {
+                if (info.foreground && component.equals(info.service)) return true;
+            }
+        } catch (RuntimeException e) {
+            Logger.warn("MindRoomCallService could not check foreground status: " + e.getMessage());
+        }
+        return false;
     }
 
     static synchronized void cancelStart(Object caller) {
