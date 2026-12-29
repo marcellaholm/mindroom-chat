@@ -2,6 +2,7 @@ import {
   ConnectionError,
   createClient,
   Direction,
+  KnownMembership,
   MatrixEvent,
   RelationType,
   Room,
@@ -289,20 +290,24 @@ describe('thread approval backfill', () => {
     expect(result.repairedEventIds).toEqual([]);
   });
 
-  it('discovers and retries the reply seeded while its request was in flight', async () => {
+  it.each([1, 2])('retries the reply seeded while request %i was in flight', async (seedPage) => {
     const { mx, room, scheduler } = setup();
     vi.spyOn(room, 'hasEncryptionStateEvent').mockReturnValue(true);
     const card = cardOf(original.type);
     const wire = {
       ...card,
       type: 'm.room.encrypted',
+      unsigned: { transaction_id: 'confirmed-other-device' },
       content: {
         ciphertext: 'waiting for keys',
         session_id: 'fixture session',
         'm.relates_to': card.content['m.relates_to'],
       },
     };
-    const reply = new MatrixEvent(structuredClone(wire));
+    const reply = new MatrixEvent({
+      ...structuredClone(wire),
+      unsigned: { ...wire.unsigned, membership: KnownMembership.Join, age: 10 },
+    });
     const decryptEvent = vi
       .fn<CryptoBackend['decryptEvent']>()
       .mockRejectedValueOnce(
@@ -321,12 +326,14 @@ describe('thread approval backfill', () => {
     const page = deferred<{ chunk: IEvent[] }>();
     const fetch = vi
       .spyOn(mx, 'fetchRelations')
-      .mockImplementation(async (_room, _target, relation) =>
-        relation === RelationType.Thread ? page.promise : { chunk: [] }
-      );
+      .mockImplementation(async (_room, _target, relation, _type, options) => {
+        if (relation !== RelationType.Thread) return { chunk: [] };
+        if (seedPage === 2 && !options?.from) return { chunk: [], next_batch: 'later' };
+        return page.promise;
+      });
     const job = enqueueThreadApprovalBackfill(mx, scheduler, roomId, threadId);
     try {
-      await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(seedPage));
       saveThreadOpenSeedSnapshot(room, threadId, [reply]);
       page.resolve({ chunk: [wire] });
       const result = await job;

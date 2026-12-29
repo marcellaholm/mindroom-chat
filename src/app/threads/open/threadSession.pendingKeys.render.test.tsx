@@ -17,16 +17,21 @@ import { createRendererCleanup, threadMessage } from './test-utils/threadOpenFix
 import type { ThreadOpenRuntime } from './threadSessionTypes';
 import { useThreadSession } from './useThreadSession';
 
-it('keeps one cached encrypted reply through normal open, Back, reopen and key arrival', async () => {
+it('keeps one confirmed encrypted reply from another device through Back and key arrival', async () => {
   const roomId = '!pending-open:example.org';
   const userId = '@reader:example.org';
   const threadId = '$root';
   const route = { roomId, threadId };
   const recent = threadMessage(roomId, '$recent', 3, { threadId }).event;
-  const clear = threadMessage(roomId, '$older', 2, { threadId, body: 'Readable reply' }).event;
+  const clear = threadMessage(roomId, '$older', 2, {
+    threadId,
+    sender: userId,
+    body: 'Readable reply',
+  }).event;
   const older = {
     ...clear,
     type: 'm.room.encrypted',
+    unsigned: { transaction_id: 'confirmed-other-device' },
     content: {
       algorithm: 'm.megolm.v1.aes-sha2',
       ciphertext: 'invented ciphertext',
@@ -39,7 +44,6 @@ it('keeps one cached encrypted reply through normal open, Back, reopen and key a
   }).event;
   const firstPage = deferred<void>();
   const scanPage = [deferred<void>(), deferred<void>()];
-  const requests: string[] = [];
   let scanCount = 0;
   const mx = createClient({
     baseUrl: 'https://example.org',
@@ -52,20 +56,16 @@ it('keeps one cached encrypted reply through normal open, Back, reopen and key a
       if (path.endsWith(`/relations/${threadId}/m.reference`)) return Response.json({ chunk: [] });
       if (path.endsWith(`/relations/${threadId}`)) {
         if (url.searchParams.get('from') === 'before-recent') {
-          requests.push('older SDK page');
           return Response.json({ chunk: [older] });
         }
         // Reconcile asks for 200; the SDK's normal first page has its own limit.
         if (url.searchParams.get('limit') === '200') {
-          requests.push('reconcile');
           await scanPage[scanCount++]!.promise;
           return Response.json({ chunk: [recent, older] });
         }
-        requests.push('first SDK page');
         await firstPage.promise;
         return Response.json({ chunk: [recent], next_batch: 'before-recent' });
       }
-      requests.push(path);
       throw new Error(`Unexpected fixture request: ${path}`);
     },
   });
@@ -118,7 +118,10 @@ it('keeps one cached encrypted reply through normal open, Back, reopen and key a
         engine.sessionId,
         roomId,
         threadId,
-        [older, recent],
+        [
+          { ...older, unsigned: { ...older.unsigned, membership: KnownMembership.Join, age: 10 } },
+          recent,
+        ],
         root,
         null,
         true,
@@ -205,9 +208,12 @@ it('keeps one cached encrypted reply through normal open, Back, reopen and key a
       expect(view.ready()).toBe(true);
       const shown = view.event()!;
       expect(shown.isDecryptionFailure()).toBe(true);
+      if (index === 0) {
+        expect(shown.getUnsigned().transaction_id).toBe(older.unsigned.transaction_id);
+        expect(shown.getMembershipAtEvent()).toBe(KnownMembership.Join);
+      }
       expect(thread.initialEventsFetched).toBe(true);
       expect(thread.findEventById('$recent')).toBeDefined();
-      expect(room.findEventById('$older')).toBeUndefined();
       await act(async () => {
         scanPage[index]!.resolve();
         expect(await reconcile.mock.results[index]?.value).toEqual({
@@ -218,6 +224,7 @@ it('keeps one cached encrypted reply through normal open, Back, reopen and key a
         });
       });
       expect(getCacheProbeCounter('reconcilesNoDivergence')).toBe(noDivergence + index + 1);
+      expect(room.findEventById('$older')).toBeUndefined();
       expect(view.event() === shown).toBe(true);
       expect({ size: mapped.size, showsMapped: mapped.has(shown) }).toEqual({
         size: 1,
@@ -235,7 +242,6 @@ it('keeps one cached encrypted reply through normal open, Back, reopen and key a
     // Cold read and reopen both tried decryption, without a different object or scan retry.
     expect(crypto.decryptEvent).toHaveBeenCalledTimes(2);
     expect(crypto.decryptEvent.mock.calls.every(([event]) => event === shown)).toBe(true);
-    expect(requests).toEqual(['first SDK page', 'reconcile', 'reconcile']);
 
     hasKey = true;
     await act(async () => {

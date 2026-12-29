@@ -6,6 +6,7 @@ import {
   MINDROOM_TOOL_APPROVAL_EVENT,
 } from '../../matrix/protocol/toolApproval';
 import { createPreferLiveEventMapper, createThreadSeedEventMapper } from '../cache/eventRepository';
+import { peekThreadOpenSeedSnapshot } from '../cache/threadOpenSeedCache';
 import type { BackfillJobKind, BackfillScheduler } from './backfillScheduler';
 
 /** Why approval history is incomplete; the view names it in the app language. */
@@ -47,6 +48,9 @@ export const enqueueThreadApprovalBackfill = (
         origin?: MatrixEvent
       ) => {
         const onePage = relation === RelationType.Thread && eventType === 'm.room.message';
+        const canBorrowSeed = encrypted && relation === RelationType.Thread;
+        let indexedSeed: readonly MatrixEvent[] | undefined;
+        let mapPageEvent = mapEvent;
         let from: string | undefined;
         const seen = new Set<string>();
         do {
@@ -57,11 +61,17 @@ export const enqueueThreadApprovalBackfill = (
             ...(from ? { from } : {}),
           });
           if (signal.aborted) return;
-          // The cache may have published a reader while discovery's request was in flight.
-          const mapPageEvent =
-            encrypted && relation === RelationType.Thread
-              ? createThreadSeedEventMapper(mx, room, threadId, { decrypt: false })
-              : mapEvent;
+          // A cache read can publish a seed while any page is in flight. Keep the
+          // mapper's lazy index across pages unless that snapshot changed.
+          if (canBorrowSeed) {
+            const seed = peekThreadOpenSeedSnapshot(room, threadId);
+            if (seed !== indexedSeed) {
+              indexedSeed = seed;
+              mapPageEvent = seed
+                ? createThreadSeedEventMapper(mx, room, threadId, { decrypt: false })
+                : mapEvent;
+            }
+          }
           const mapped = page.chunk
             .filter((raw) => !onePage || isToolApprovalContent(raw.type, raw.content ?? {}))
             .map((raw) => {

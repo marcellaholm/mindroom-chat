@@ -2,12 +2,14 @@ import { isOtherRoomEvent } from './db/cacheStoreNormalize';
 import type { RoomOfflineProgress } from './db/cacheStoreSchema';
 export { purgeRecallVectors } from './db/cacheStoreRecall';
 import {
+  KnownMembership,
   RelationType,
   type EventTimeline,
   type IEvent,
   type MatrixClient,
   MatrixEvent,
   type Room,
+  UNSIGNED_MEMBERSHIP_FIELD,
 } from 'matrix-js-sdk';
 import type { CryptoBackend } from 'matrix-js-sdk/lib/common-crypto/CryptoBackend';
 import {
@@ -57,7 +59,11 @@ import {
   getThreadRootCandidate,
 } from '../threads/threadUtils';
 import { mergeThreadBackfillEvents } from './threadCacheSnapshot';
-import { getThreadOpenSeedSnapshot, saveThreadOpenSeedSnapshot } from './threadOpenSeedCache';
+import {
+  getThreadOpenSeedSnapshot,
+  peekThreadOpenSeedSnapshot,
+  saveThreadOpenSeedSnapshot,
+} from './threadOpenSeedCache';
 import {
   forgetRedactedThreadSummaries,
   runThreadSummaryBatch,
@@ -128,7 +134,7 @@ export {
 } from './db';
 
 type ReaderEvents = {
-  getOwnedEvents: () => readonly MatrixEvent[] | undefined;
+  ownedEvents: readonly MatrixEvent[] | undefined;
   onReuse?: (event: MatrixEvent) => void;
 };
 
@@ -139,43 +145,64 @@ const isWireRecord = (value: unknown): value is Record<string, unknown> =>
     Object.getPrototypeOf(value) === Object.prototype ||
     Object.getPrototypeOf(value) === null);
 
-const sameReaderWire = (held: Partial<IEvent>, incoming: Partial<IEvent>): boolean => {
-  // Compare only bounded, plain JSON. A strange wire shape is a cache miss, not an error.
-  let remaining = 512;
-  const equal = (left: unknown, right: unknown, depth: number, omit?: string): boolean => {
-    if (--remaining < 0 || depth > 12) return false;
-    if (!isWireRecord(left) || !isWireRecord(right)) {
-      return (
-        left === right &&
-        (left === null ||
-          typeof left === 'string' ||
-          typeof left === 'boolean' ||
-          (typeof left === 'number' && Number.isFinite(left)))
-      );
+const sameWireFields = (left: unknown, right: unknown, omit: readonly string[]): boolean => {
+  const pending: [unknown, unknown, (readonly string[])?][] = [[left, right, omit]];
+  // Cache data can contain cyclic references; the wire is a JSON tree.
+  const seen = new WeakSet<object>();
+  for (let pair = pending.pop(); pair; pair = pending.pop()) {
+    const [a, b, skip] = pair;
+    if (!isWireRecord(a) || !isWireRecord(b)) {
+      if (
+        a !== b ||
+        !(a === null || typeof a === 'string' || typeof a === 'boolean' || Number.isFinite(a))
+      )
+        return false;
+      continue;
     }
-    if (Array.isArray(left) !== Array.isArray(right)) return false;
-    if (Array.isArray(left) && Array.isArray(right) && left.length !== right.length) return false;
-    const keys = Object.keys(left).filter((key) => key !== omit);
-    return (
-      keys.length <= remaining &&
-      keys.length === Object.keys(right).filter((key) => key !== omit).length &&
-      keys.every((key) => Object.hasOwn(right, key) && equal(left[key], right[key], depth + 1))
-    );
-  };
+    if (seen.has(a)) return false;
+    seen.add(a);
+    if (Array.isArray(a) ? !Array.isArray(b) || a.length !== b.length : Array.isArray(b))
+      return false;
+    let remaining = Object.keys(b).length;
+    if (skip) {
+      for (const key of skip) if (Object.hasOwn(b, key)) remaining--;
+    }
+    for (const key of Object.keys(a)) {
+      if (skip?.includes(key)) continue;
+      if (!Object.hasOwn(b, key)) return false;
+      remaining--;
+      pending.push([a[key], b[key]]);
+    }
+    if (remaining !== 0) return false;
+  }
+  return true;
+};
+
+const sameReaderWire = (held: Partial<IEvent>, incoming: Partial<IEvent>): boolean => {
   const { unsigned: heldUnsigned = {} } = held;
   const { unsigned: incomingUnsigned = {} } = incoming;
+  if (
+    !isWireRecord(heldUnsigned) ||
+    Array.isArray(heldUnsigned) ||
+    !isWireRecord(incomingUnsigned) ||
+    Array.isArray(incomingUnsigned)
+  )
+    return false;
+  // Neither join nor absent membership triggers Rust's historical not-joined error.
+  // Keep the cache's join evidence only if the network omits both SDK membership fields.
+  const keepCachedJoin =
+    heldUnsigned.membership === KnownMembership.Join &&
+    !Object.hasOwn(incomingUnsigned, 'membership') &&
+    UNSIGNED_MEMBERSHIP_FIELD.findIn(incomingUnsigned) === undefined;
   return (
-    isWireRecord(heldUnsigned) &&
-    !Array.isArray(heldUnsigned) &&
-    isWireRecord(incomingUnsigned) &&
-    !Array.isArray(incomingUnsigned) &&
-    equal(held, incoming, 0, 'unsigned') &&
-    equal(heldUnsigned, incomingUnsigned, 0, 'age')
+    sameWireFields(held, incoming, ['unsigned']) &&
+    sameWireFields(heldUnsigned, incomingUnsigned, keepCachedJoin ? ['age', 'membership'] : ['age'])
   );
 };
 
 const isReusableEncryptedWire = (raw: Partial<IEvent>, roomId: string): boolean => {
   const relation = raw.content?.['m.relates_to'];
+  const transactionId = raw.unsigned?.transaction_id;
   return (
     raw.type === 'm.room.encrypted' &&
     raw.room_id === roomId &&
@@ -184,7 +211,9 @@ const isReusableEncryptedWire = (raw: Partial<IEvent>, roomId: string): boolean 
     raw.state_key === undefined &&
     raw.redacts === undefined &&
     raw.txn_id === undefined &&
-    raw.unsigned?.transaction_id === undefined &&
+    // A confirmed history event may carry the sender's transaction ID on another device.
+    (transactionId === undefined ||
+      (typeof transactionId === 'string' && transactionId.length > 0)) &&
     raw.unsigned?.redacted_because === undefined &&
     raw.unsigned?.['m.relations']?.[RelationType.Replace] === undefined &&
     (relation === undefined || relation?.rel_type === RelationType.Thread) &&
@@ -240,7 +269,7 @@ export const createPreferLiveEventMapper = (
     if (reader && eventId?.startsWith('$') && isReusableEncryptedWire(rawEvent, room.roomId)) {
       if (!byId) {
         byId = new Map();
-        for (const event of reader.getOwnedEvents() ?? []) {
+        for (const event of reader.ownedEvents ?? []) {
           const id = event.getId();
           if (id && event.isEncrypted()) byId.set(id, event);
         }
@@ -277,15 +306,14 @@ export const createThreadSeedEventMapper = (
 ) => {
   // Capture the seed the open has shown: SDK refresh can replace it before IDB reads.
   // Network readers create their mapper after the response so they can see a newly loaded seed.
-  const seed = getThreadOpenSeedSnapshot(room, threadId);
   return createPreferLiveEventMapper(room, mx.getEventMapper({ decrypt }), {
-    getOwnedEvents: () => seed,
+    ownedEvents: peekThreadOpenSeedSnapshot(room, threadId),
     onReuse: (event) => {
       if (decrypt && event.shouldAttemptDecryption()) {
         void mx.decryptEventIfNeeded(event).catch(() => undefined);
       } else if (event.isDecryptionFailure() && !event.isBeingDecrypted()) {
-        // decryptEventIfNeeded can await but not start a failed attempt. Retry the borrowed
-        // instance rather than enqueue a different object for the key or backup retry.
+        // Retry the same failed object even for decrypt:false: approval awaits decryption
+        // separately, and decryptEventIfNeeded can await a retry but cannot start it.
         const crypto = mx.getCrypto?.() as unknown as CryptoBackend | undefined;
         if (crypto) void event.attemptDecryption(crypto, { isRetry: true }).catch(() => undefined);
       }

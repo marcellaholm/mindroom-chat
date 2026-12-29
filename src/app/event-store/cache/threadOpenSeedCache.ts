@@ -9,7 +9,10 @@ import { collectKnownRedactedEventIds, createIsKnownRedacted } from '../../matri
 import { getReleasableEdits } from '../../matrix/room';
 import { isStandaloneSameSenderReplace } from './eventCacheEditUtils';
 
-type Seed = { events: MatrixEvent[]; measurement?: { capture: symbol; bodyUnits: number } };
+type Seed = {
+  events: readonly MatrixEvent[];
+  measurement?: { capture: symbol; bodyUnits: number };
+};
 let threadOpenSeedSnapshots = new WeakMap<Room, Map<string, Seed>>();
 export const clearRoomThreadOpenSeedSnapshots = (room: Room): void => {
   threadOpenSeedSnapshots.delete(room);
@@ -47,8 +50,14 @@ const getRoomThreadOpenSeedStore = (room: Room): Map<string, Seed> => {
   return roomStore;
 };
 
+/** Stable until the seed owner publishes or clears the snapshot. */
+export const peekThreadOpenSeedSnapshot = (
+  room: Room,
+  threadId: string
+): readonly MatrixEvent[] | undefined => threadOpenSeedSnapshots.get(room)?.get(threadId)?.events;
+
 export const getThreadOpenSeedSnapshot = (room: Room, threadId: string): MatrixEvent[] =>
-  getRoomThreadOpenSeedStore(room).get(threadId)?.events.slice() ?? [];
+  peekThreadOpenSeedSnapshot(room, threadId)?.slice() ?? [];
 
 const bodySize = (event: MatrixEvent): number => {
   const body: unknown = event.getContent().body;
