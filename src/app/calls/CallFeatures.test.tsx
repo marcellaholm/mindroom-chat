@@ -79,7 +79,7 @@ const mount = (store: ReturnType<typeof createStore>) => {
 };
 
 const runningCall = () => {
-  const leave = vi.fn(async () => undefined);
+  const leave = vi.fn<() => Promise<void>>(async () => undefined);
   const active = {
     kind: 'room',
     call: {
