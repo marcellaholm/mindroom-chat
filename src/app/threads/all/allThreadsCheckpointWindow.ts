@@ -42,7 +42,7 @@ import {
   type AllThreadsLocalEvents,
   type createAllThreadsRoomSnapshot,
 } from './allThreadsRoomSnapshot';
-import { MINDROOM_TOOL_APPROVAL_EVENT } from '../../matrix/protocol/toolApproval';
+import { isToolApprovalEvent } from '../../matrix/protocol/toolApproval';
 
 const SEARCH_ROOM_LIMIT = 4; // The IndexedDB lane does not bound detached decryption.
 
@@ -100,7 +100,7 @@ export const hasCheckpointThreadEvidence = (room: Room, id: string, retained?: A
   );
 };
 
-type WindowReads = Map<Room, Map<string, string[]>>;
+type WindowReads = WeakMap<Room, Map<string, string[]>>;
 
 export const checkpointEventIds = (fact: AllThreadsFact, preview = true, encrypted = true) =>
   (fact.waitingIds ?? []).concat(
@@ -202,9 +202,7 @@ export const readCheckpointWindow = async (
       const caption = preview ? related(presentation?.caption?.eventId) : undefined;
       const waiting = (waitingIds ?? []).flatMap((pointer) => {
         const event = related(pointer);
-        return event &&
-          (isVisibleThreadReplyEvent(event, room) ||
-            event.getType() === MINDROOM_TOOL_APPROVAL_EVENT)
+        return event && (isVisibleThreadReplyEvent(event, room) || isToolApprovalEvent(event))
           ? [event]
           : [];
       });
@@ -261,15 +259,14 @@ export const readCheckpointWindow = async (
 export const storeWindow = (
   visit: CheckpointWindow,
   events: Map<string, AllThreadsLocalEvents>,
-  pending?: ReadonlyMap<string, RoomSnapshot>
+  owns?: (snapshot: RoomSnapshot, key: string) => boolean
 ) => {
-  const visible = pending && new Set(visit.viewport?.anchors.map(keyOf));
   let changed = false;
   events.forEach((local, key) => {
     const id = parseCrossRoomThreadIndexKey(key);
     if (!id) return;
     const held = visit.rooms.get(id.roomId);
-    if (!held || (pending && (held !== pending.get(key) || !visible?.has(key)))) return;
+    if (!held || (owns && !owns(held, key))) return;
     if (held.hydrate(id.threadRootId, local)) changed = true;
   });
   return changed;
@@ -390,7 +387,12 @@ export const reportCheckpointViewport = async (
       includeOffscreenSignals: false,
       reads,
     });
-    return storeWindow(visit, events, requested);
+    const visible = new Set(visit.viewport?.anchors.map(keyOf));
+    return storeWindow(
+      visit,
+      events,
+      (held, key) => held === requested.get(key) && visible.has(key)
+    );
   } finally {
     for (const anchor of missing) requested.get(keyOf(anchor))?.pending.delete(anchor.rootId);
   }

@@ -156,6 +156,7 @@ type UseTimelineMessageFeatureOptions = TimelineSettings & {
   editor: Editor;
   threadId?: string;
   selectionEnabled?: boolean;
+  ownThreadEvents?: readonly MatrixEvent[];
   onOpenThread?: (threadId: string) => void;
   showThreadRepliesInRoom: boolean;
   onStartEdit?: () => void;
@@ -464,6 +465,7 @@ export const useTimelineMessageFeature = ({
   selectionEnabled,
   editor,
   threadId,
+  ownThreadEvents,
   onOpenThread,
   showThreadRepliesInRoom,
   onStartEdit,
@@ -478,7 +480,10 @@ export const useTimelineMessageFeature = ({
   const matchMessageLink = useMessageLinkMatcher(registeredPlugins, usePluginClientConfig());
   // Reaction pickers offer the emoji of the room, its spaces and the homeserver's emoji room.
   const imagePackRooms = useImagePackRooms(room.roomId, useAtomValue(roomToParentsAtom));
-  const { editingEventId, setEditingEventId, editDraft } = useMessageEditDraft();
+  const { editingEventId, setEditingEventId, editDraft } = useMessageEditDraft(
+    room,
+    ownThreadEvents
+  );
   const onEditId = useCallback(
     (eventId: string) => {
       onStartEdit?.();
@@ -639,7 +644,7 @@ export const useTimelineMessageFeature = ({
       onOpenTitleSettings?: () => void
     ): ReactNode | null => {
       void trustVersion;
-      if (!threadId || getTimelineMessageKind(event.getType()) !== 'message') return null;
+      if (!threadId || getTimelineMessageKind(event) !== 'message') return null;
       const eventId = event.getId() ?? '';
       const prefixThreadId = forkPrefixThreadId(event, eventId, data.forkPrefixEventIds);
       const eventRoom = rowEventRoom(client, room, event, prefixThreadId);
@@ -681,7 +686,7 @@ export const useTimelineMessageFeature = ({
       void roomStateVersion;
       const shelved = options?.shelf;
       const { event, eventId, collapse, highlighted } = row;
-      const kind = getTimelineMessageKind(event.getType());
+      const kind = getTimelineMessageKind(event);
       if (!kind) return null;
       const attachmentSend = data.attachmentSends?.byAnchor.get(eventId);
       const rowEditDraft =
@@ -877,7 +882,7 @@ export const useTimelineMessageFeature = ({
         msgType,
         eventType: event.getType(),
         ts: event.getTs(),
-        edited: !!editedEvent || !!event.replacingEvent(),
+        edited: kind !== 'approval' && (!!editedEvent || !!event.replacingEvent()),
         contentRevisionTs: workflowRunCardUpdatedAt(event, editedEvent),
         pendingSend,
         failedSend,

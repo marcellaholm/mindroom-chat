@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useState } from 'react';
 import type { EventTimelineSet, MatrixEvent, Room } from 'matrix-js-sdk';
 import { useThreadApprovals } from '../approvals/ThreadApprovalProvider';
 import { isEventStreaming } from '../event-store/threads/useThreadStreamingState';
@@ -37,6 +37,8 @@ import {
   type ThreadTurnFoldView,
 } from './threadTurnFolds';
 import { isRowlessTimelineEvent } from '../event-store/timeline/timelineRowTypes';
+import type { ThreadReadingMemory } from './roomTimelineScroll';
+import { genuineReplyEventId } from './timelineRowFold';
 
 type TurnRowContext = {
   room: Room;
@@ -163,6 +165,9 @@ export const isTurnCard = (
   );
 };
 
+const isFoldOpen = (fold: ThreadTurnFold, openEventIds: ReadonlySet<string>): boolean =>
+  fold.hiddenIds.some((id) => openEventIds.has(id));
+
 type UseThreadTurnFoldsOptions = {
   room: Room;
   /** Only an open thread folds its turns. */
@@ -181,11 +186,12 @@ type UseThreadTurnFoldsOptions = {
   pinnedIds: ReadonlySet<string>;
   /** The thread's live background jobs, which work on its newest turn (`threadBackgroundJobs`). */
   backgroundState: ThreadBackgroundState | undefined;
+  readingMemory?: ThreadReadingMemory;
 };
 
 /**
- * The open thread's finished turns folded behind their breaks, each open where the reader opened
- * it. The choice lives with the timeline, so it lasts while the rows remount.
+ * The open thread's fold groups, each with its own disclosure state.
+ * The choice lives with the timeline, so it lasts while the rows remount.
  */
 export const useThreadTurnFolds = ({
   room,
@@ -198,6 +204,7 @@ export const useThreadTurnFolds = ({
   isQuietMarker,
   pinnedIds,
   backgroundState,
+  readingMemory,
 }: UseThreadTurnFoldsOptions): {
   view: ThreadTurnFoldView;
   toggle: (fold: ThreadTurnFold) => void;
@@ -214,12 +221,31 @@ export const useThreadTurnFolds = ({
     void trustVersion;
     const roomFor = (event: MatrixEvent) => roomTrustContextFor(event.getRoomId?.(), room);
     if (!threadId) return [];
+    // Direct replies use the original wire relation, not the edited body used for ranking.
+    // A target outside loaded history or not yet decrypted could be a person's message.
+    const knownNonPersonIds = new Set<string>();
+    for (const event of events) {
+      const id = event.getId();
+      if (!id) continue;
+      const author = threadRowAuthor(event, viewerId, roomFor(event));
+      if (isRowlessTimelineEvent(event) || author === 'agent' || author === 'none') {
+        knownNonPersonIds.add(id);
+      }
+    }
     const now = Date.now();
+    const isAnswer = (event: MatrixEvent) =>
+      isTurnAnswer(event, getContent, isQuietMarker, viewerId, roomFor(event));
     return planThreadTurnFolds(events, {
       startsTurn: (event) => startsTurn(event, viewerId, roomFor(event)),
-      keepsRow: (event) => isTurnCard(event, getContent(event), config, viewerId, roomFor(event)),
+      keepsRow: (event) => {
+        const targetId = genuineReplyEventId(event);
+        return (
+          (!!targetId && !knownNonPersonIds.has(targetId) && isAnswer(event)) ||
+          isTurnCard(event, getContent(event), config, viewerId, roomFor(event))
+        );
+      },
       isSkipped,
-      isAnswer: (event) => isTurnAnswer(event, getContent, isQuietMarker, viewerId, roomFor(event)),
+      isAnswer,
       answerRank: (event) => turnAnswerRank(event, getContent),
       isQuietMarker,
       holdsTurn: (event) =>
@@ -242,29 +268,36 @@ export const useThreadTurnFolds = ({
     trustVersion,
     viewerId,
   ]);
-  // The turns the reader opened, by `ThreadTurnFold.key`.
-  const [openKeys, setOpenKeys] = useState<ReadonlySet<string>>(() => new Set());
+  // The break follows its first row; surviving members carry the reader's choice across prepends.
+  const [openEventIds, setOpenEventIds] = useState<ReadonlySet<string>>(
+    () => readingMemory?.recalledTurnEventIds ?? new Set()
+  );
+  useLayoutEffect(() => {
+    if (!readingMemory) return;
+    readingMemory.recalledTurnEventIds = undefined;
+    readingMemory.openTurnEventIds = openEventIds;
+  }, [openEventIds, readingMemory]);
   const view = useMemo(
-    () => viewThreadTurnFolds(folds, (fold) => openKeys.has(fold.key)),
-    [folds, openKeys]
+    () => viewThreadTurnFolds(folds, (fold) => isFoldOpen(fold, openEventIds)),
+    [folds, openEventIds]
   );
   const toggle = useCallback((fold: ThreadTurnFold) => {
-    setOpenKeys((keys) => {
-      const next = new Set(keys);
-      if (!next.delete(fold.key)) next.add(fold.key);
+    setOpenEventIds((ids) => {
+      if (!isFoldOpen(fold, ids)) return new Set([...ids, ...fold.hiddenIds]);
+      const next = new Set(ids);
+      for (const id of fold.hiddenIds) next.delete(id);
       return next;
     });
   }, []);
   const openForEvent = useCallback(
     (eventId: string) => {
-      setOpenKeys((keys) => {
-        const containing = folds.filter(
-          ({ key, hiddenIds }) => !keys.has(key) && hiddenIds.includes(eventId)
-        );
-        return containing.length ? new Set([...keys, ...containing.map(({ key }) => key)]) : keys;
-      });
+      const fold = folds.find(({ hiddenIds }) => hiddenIds.includes(eventId));
+      if (!fold) return;
+      setOpenEventIds((ids) =>
+        isFoldOpen(fold, ids) ? ids : new Set([...ids, ...fold.hiddenIds])
+      );
     },
     [folds]
   );
-  return { view, toggle, openForEvent, foldIntent: openKeys };
+  return { view, toggle, openForEvent, foldIntent: openEventIds };
 };

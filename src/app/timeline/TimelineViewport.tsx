@@ -36,6 +36,7 @@ import { useForceUpdate } from '../lib/hooks/useForceUpdate';
 import { useLatestRef } from '../lib/hooks/useLatestRef';
 import { useIgnoredUsers } from '../matrix/hooks/useIgnoredUsers';
 import { useRoomNavigate } from '../navigation/useRoomNavigate';
+import { useReportUnsavedAnswer } from '../navigation/unsavedMessageAnswers';
 import { ScreenSize, useScreenSizeContext } from '../lib/hooks/useScreenSize';
 import { useSyncEngine } from '../event-store/engine';
 import { useSettingValue } from '../preferences/useSettingValue';
@@ -61,6 +62,7 @@ import {
   useMediaEditScope,
 } from '../messages/edit/mediaEditScope';
 import { ImageGallery } from '../messages/content/ImageGallery';
+import { TimelineRowsPositioning } from '../messages/url-preview/TimelineRowsPositioning';
 import { imageAttachmentKey, readImageAttachment } from '../messages/content/MsgTypeRenderers';
 import {
   buildImageSlides,
@@ -490,9 +492,7 @@ export const useTimelineNavReceipts = (
     clearHoldOffset: () => void;
     clearReaderChoice?: () => void;
     eventId?: string;
-    prefetchDepth?: number;
     setTimeline?: Dispatch<SetStateAction<Timeline>>;
-    showThreadRepliesInRoom?: boolean;
   }
 ) => {
   const {
@@ -500,17 +500,14 @@ export const useTimelineNavReceipts = (
     handleJumpToUnread,
     handleOpenReply,
   } = useRoomTimelineNavigationController({
-    ...env.filters,
     eventId: opts.eventId,
     handleOpenEvent: opts.handleOpenEvent,
     navigateRoom: env.navigateRoom,
     navigateRoomThread: env.navigateRoomThread,
     room,
-    prefetchDepth: opts.prefetchDepth,
     scrollToBottomRef: scroll.scrollToBottomRef,
     setAtBottom: opts.setAtBottom,
     setTimeline: opts.setTimeline,
-    showThreadRepliesInRoom: opts.showThreadRepliesInRoom,
     threadId: opts.threadId,
     readUptoEventId: opts.unreadInfo?.readUptoEventId,
   });
@@ -629,6 +626,8 @@ export function TimelineViewport(p: TimelineViewportProps) {
     threadId,
     list.ledger.retainRow
   );
+  const editInProgress = !!feature.editingEventId || hasPendingSaves;
+  useReportUnsavedAnswer(editInProgress);
   // Rows can be replaced by late attachment grouping while the conversation stays open.
   const [gallery, setGallery] = useViewScopedState<
     { slide: ImageSlide; attachmentKey: string } | undefined
@@ -767,9 +766,7 @@ export function TimelineViewport(p: TimelineViewportProps) {
               aria-hidden
               style={{ height: overlay.topInset, flexShrink: 0 }}
             />
-            <TimelineEditInProgress value={!!p.feature.editingEventId || hasPendingSaves}>
-              {p.stickyTop}
-            </TimelineEditInProgress>
+            <TimelineEditInProgress value={editInProgress}>{p.stickyTop}</TimelineEditInProgress>
           </>
         )}
         <Box
@@ -816,7 +813,9 @@ export function TimelineViewport(p: TimelineViewportProps) {
                         <MediaEditScope value={mediaEditScope}>
                           <ChronologicalRoom value={!!p.chronologicalRoom}>
                             <InlineCanvasPlacementContext value={p.canvasPlacement}>
-                              {tiles}
+                              <TimelineRowsPositioning value={!!p.hideRows}>
+                                {tiles}
+                              </TimelineRowsPositioning>
                               <InlineCanvasOwners />
                             </InlineCanvasPlacementContext>
                           </ChronologicalRoom>

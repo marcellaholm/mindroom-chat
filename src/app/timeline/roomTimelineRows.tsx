@@ -3,13 +3,10 @@ import {
   useContext,
   useLayoutEffect,
   useMemo,
-  useRef,
   useState,
-  type Dispatch,
   type MutableRefObject,
   type ReactNode,
   type Ref,
-  type SetStateAction,
 } from 'react';
 import { InlineCanvasPlacementContext } from '../messages/canvas/inlineCanvasPlacement';
 import { captionShowsHiddenPaste } from '../messages/pasteAttachments';
@@ -41,19 +38,15 @@ import { hasThreadReplies } from './message-rendering/useTimelineMessageFeature'
 import type { ThreadRecord } from '../event-store/threads/types';
 import { memberTimelineSet } from '../event-store/timeline/attachmentSendPresentation';
 import type { AttachmentSendRows } from './attachmentSendRows';
-import {
-  getRenderableEventEntries,
-  type TimelineEventEntry,
-} from '../event-store/timeline/roomTimelineEvents';
-import {
-  buildClassicRoomRowEntries,
-  getClassicHistoryStart,
-  placeClassicWindow,
-  type ClassicWindow,
-} from './roomTimelineClassicRows';
-import { getShownHistoryReplies } from '../event-store/timeline/classicHistoryReplies';
+import type { TimelineEventEntry } from '../event-store/timeline/roomTimelineEvents';
+import { getRoomRowEntries } from './roomTimelineClassicRows';
 import type { RoomTimelineFocusItem } from './roomFocusScrollController';
-import type { RecalibrateFilterOpts, Timeline } from '../event-store/timeline/timelinePagination';
+import {
+  captureTimelineRows,
+  type RecalibrateFilterOpts,
+  type Timeline,
+  type TimelineRange,
+} from '../event-store/timeline/timelinePagination';
 import {
   DAY_DIVIDER_ESTIMATE_PX,
   estimateRoomRowHeight,
@@ -93,97 +86,20 @@ const NEVER_HIDDEN = () => false;
 
 /**
  * The room's rows: the room timeline's own, plus in the classic view the thread replies, those its
- * threads hold and those its history pages brought, from the start of the history it holds on
- * (`placeClassicWindow` places its window). A thread shows none of them.
+ * threads hold and those its history pages brought, from the start of the history it holds.
  */
-export const useRoomRowEntries = (
-  o: Omit<RecalibrateFilterOpts, 'showThreadRepliesInRoom' | 'threadId'> & {
-    timeline: Timeline;
-    setTimeline: Dispatch<SetStateAction<Timeline>>;
-    showThreadRepliesInRoom: boolean;
-  }
-) => {
-  const { room, timeline, setTimeline, showThreadRepliesInRoom: classic } = o;
-  const trustVersion = useAgentTrustVersion(room.roomId);
-  const { roomEntryCount, renderableEventEntries } = useMemo(() => {
+export const useRoomRowEntries = (filterOpts: RecalibrateFilterOpts, timeline: Timeline) => {
+  const trustVersion = useAgentTrustVersion(filterOpts.room.roomId);
+  return useMemo(() => {
     void trustVersion; // A silent wake can enter or leave the visible rows when trust changes.
-    const entries = getRenderableEventEntries(
-      timeline.linkedTimelines,
-      room,
-      undefined,
-      o.ignoredUsersSet,
-      o.showHiddenEvents,
-      o.hideMembershipEvents,
-      o.hideNickAvatarEvents,
-      classic
-    );
-    if (!classic) return { roomEntryCount: entries.length, renderableEventEntries: entries };
-    const filters = {
-      ignoredUsersSet: o.ignoredUsersSet,
-      showHiddenEvents: o.showHiddenEvents,
-      hideMembershipEvents: o.hideMembershipEvents,
-      hideNickAvatarEvents: o.hideNickAvatarEvents,
-    };
-    const historyReplies = getShownHistoryReplies(room, timeline.linkedTimelines, filters);
+    const entries = getRoomRowEntries(timeline.linkedTimelines, filterOpts);
+    const renderableEvents = entries.renderableEventEntries.map(({ event }) => event);
     return {
-      roomEntryCount: entries.length,
-      renderableEventEntries: buildClassicRoomRowEntries(
-        room,
-        entries,
-        historyReplies,
-        filters,
-        getClassicHistoryStart(timeline.linkedTimelines)
-      ),
+      ...entries,
+      renderableEvents,
+      anchorRows: captureTimelineRows(renderableEvents, timeline),
     };
-  }, [
-    classic,
-    o.hideMembershipEvents,
-    o.hideNickAvatarEvents,
-    o.ignoredUsersSet,
-    o.showHiddenEvents,
-    room,
-    timeline,
-    trustVersion,
-  ]);
-  const classicWindowRef = useRef<ClassicWindow>(undefined);
-  const previousWindow = classic ? classicWindowRef.current : undefined;
-  const windowTimeline = useMemo(() => {
-    const range = placeClassicWindow(
-      previousWindow,
-      timeline,
-      renderableEventEntries,
-      roomEntryCount
-    );
-    return range === timeline.range ? timeline : { ...timeline, range };
-  }, [previousWindow, renderableEventEntries, roomEntryCount, timeline]);
-  useLayoutEffect(() => {
-    const { range } = windowTimeline;
-    classicWindowRef.current = classic
-      ? {
-          source: timeline.range,
-          chain: timeline.linkedTimelines,
-          range,
-          firstRowId: renderableEventEntries[range.start]?.event.getId(),
-        }
-      : undefined;
-    // The state follows a window that kept its first row, so pages from it start where it is.
-    if (classic && range !== timeline.range) {
-      const shown = timeline.range;
-      setTimeline((current) => (current.range === shown ? { ...current, range } : current));
-    }
-  }, [
-    classic,
-    renderableEventEntries,
-    setTimeline,
-    timeline.linkedTimelines,
-    timeline.range,
-    windowTimeline,
-  ]);
-  const renderableEvents = useMemo(
-    () => renderableEventEntries.map(({ event }) => event),
-    [renderableEventEntries]
-  );
-  return { renderableEventEntries, renderableEvents, windowTimeline };
+  }, [filterOpts, timeline, trustVersion]);
 };
 
 /**
@@ -199,6 +115,7 @@ const ROOM_ROW_ESTIMATE_PX = { compact: 96, comfortable: 68 } as const;
  */
 const ROOM_ROW_UNMEASURED_PX = 0.5;
 const THREAD_ONE_LINE_ESTIMATE_PX = { compact: 28, comfortable: 30 } as const;
+const UNREAD_DIVIDER_ESTIMATE_PX = 34;
 /** A turn's break (`TurnBreak`): its pill and the padding around it. */
 const TURN_BREAK_ESTIMATE_PX = 42;
 const SILENT_BREAK_ESTIMATE_PX = 26 + ROOM_ROW_UNMEASURED_PX;
@@ -260,7 +177,7 @@ export type RoomRowSizingOptions = SharedRowSizingOptions & {
   roomWindowRows?: readonly MatrixEvent[];
   windowStart?: number;
   roomRowsRef: MutableRefObject<MatrixEvent[]>;
-  activeRangeRef?: MutableRefObject<Timeline['range']>;
+  activeRangeRef?: MutableRefObject<TimelineRange>;
   threadRecordMapRef?: MutableRefObject<ReadonlyMap<string, ThreadRecord>>;
   /** The room's folded membership runs, read through refs as the rows are. */
   membershipFoldsRef?: MutableRefObject<MembershipFoldView>;
@@ -271,6 +188,7 @@ export type RoomRowSizingOptions = SharedRowSizingOptions & {
 
 export type ThreadRowSizingOptions = SharedRowSizingOptions & {
   threadEvents: readonly MatrixEvent[];
+  threadUnreadId?: string;
   /** -1 is a leading tile; other indices put the control after that event. */
   threadLoadOlderAt?: number;
   /** The open thread's folded turns: a break adds its height to its row, which it alone fills. */
@@ -443,12 +361,20 @@ export const threadTimelineRowSizing = (o: ThreadRowSizingOptions): TimelineRowS
     );
     if (silentFold) return SILENT_BREAK_ESTIMATE_PX + estimateDayDivider(event, above);
     const { pastePx, contentOpts } = rowContentSizing(o, id, o.getRowTimelineSet?.(event));
+    const unreadDivider = id === o.threadUnreadId;
     const row = estimateThreadRowHeight(event, above, {
       ...estimateOpts,
       ...contentOpts,
       authorGroupContinues: o.continuesAfterMetadata?.(eventIndex, event),
+      forceAuthorHeader: unreadDivider,
     });
-    return row + pastePx + (open ? TURN_BREAK_ESTIMATE_PX : 0) + boundaryPx;
+    return (
+      row +
+      pastePx +
+      (open ? TURN_BREAK_ESTIMATE_PX : 0) +
+      boundaryPx +
+      (unreadDivider ? UNREAD_DIVIDER_ESTIMATE_PX : 0)
+    );
   };
   const getItemKey = (index: number): string | number => {
     if (leadingOffset && index === 0) return THREAD_LOAD_OLDER_KEY;
@@ -676,8 +602,9 @@ function TimelineRowContent(p: TimelineRowContentProps) {
     return (
       <>
         {p.forkDividerNode}
+        {p.roomRowIndex === undefined && dayDivider}
         {p.unreadDivider && <UnreadDivider separatorRef={p.unreadMarkerRef} />}
-        {dayDivider}
+        {p.roomRowIndex !== undefined && dayDivider}
         {p.forkDraftPrefixClassName ? (
           <div className={p.forkDraftPrefixClassName} data-fork-draft-prefix="true">
             {rendered}
@@ -810,6 +737,7 @@ export const renderTimelineTiles = (p: {
   silentRuns?: MembershipFoldView;
   /** Receives the "New messages" line, so the timeline knows when it is in view. */
   unreadMarkerRef?: Ref<HTMLDivElement>;
+  threadUnreadId?: string;
   measureElement: (node: Element | null) => void;
   beginRowInteraction?: BeginRowInteraction;
 }): ReactNode[] => {
@@ -894,6 +822,7 @@ export const renderTimelineTiles = (p: {
           ),
     getAbsoluteIndex: threadId ? undefined : getRoomAbsoluteIndex,
     readUptoAbsoluteIndex: threadId ? undefined : p.readUptoAbsoluteIndex,
+    threadUnreadId: p.threadUnreadId,
     groupStartIndex: p.forkDivider?.index,
     showFirstDate: p.showFirstDate,
     isQuietMarker: (event) => p.isQuietMarkerRow(event, messageData, timelineSet),

@@ -39,7 +39,9 @@ import * as eventRepository from '../event-store/cache/eventRepository';
 import { getRenderableEvents, isRenderableEvent } from '../event-store/timeline/roomTimelineEvents';
 import {
   getInitialTimeline,
-  getVisibleTimelineRange,
+  anchorTimelineWindow,
+  captureTimelineRows,
+  resolveTimelineWindow,
 } from '../event-store/timeline/timelinePagination';
 import {
   getTimelineMessageKind,
@@ -79,7 +81,8 @@ import {
 } from './roomTimelineRows';
 import { useRoomLiveRenderController } from './roomLiveRenderController';
 import { useRoomPaginationCommandController } from './roomPaginationCommandController';
-import { useWindowKeepsNewestRow } from './roomTimelinePaginationWindow';
+import { useCommitRoomWindow } from './roomTimelinePaginationWindow';
+import handoff from '../messages/__fixtures__/nested-tool-handoff.json';
 import { SilentRunBreak } from './SilentRunAuditCard';
 import { DAY_DIVIDER_ESTIMATE_PX } from './timelineRowEstimate';
 import { useTimelinePagination } from './timelinePaginationController';
@@ -194,7 +197,7 @@ const renderRoomAuditWindow = (mx: MatrixClient, room: Room, limit: number) => {
   const setRoomHasMoreCachedBack = vi.fn();
   const committedRows: ReturnType<typeof ids>[] = [];
   const hook = renderHook(() => {
-    const [timeline, setTimeline] = useState(() => getInitialTimeline(room, limit, filters));
+    const [timeline, setTimeline] = useState(() => getInitialTimeline(room));
     const handleTimelinePagination = useTimelinePagination(
       mx,
       timeline,
@@ -231,7 +234,6 @@ const renderRoomAuditWindow = (mx: MatrixClient, room: Room, limit: number) => {
       scrollToBottomRef,
       setTimeline,
       setUnreadInfo,
-      timelineAtLiveEnd: true,
     });
     const rows = getRenderableEvents(
       timeline.linkedTimelines,
@@ -242,17 +244,24 @@ const renderRoomAuditWindow = (mx: MatrixClient, room: Room, limit: number) => {
       false,
       false
     );
-    const range = getVisibleTimelineRange(timeline.range, rows.length, limit);
+    const range = resolveTimelineWindow(timeline.window, rows, true, limit);
     const shown = ids(rows.slice(range.start, range.end));
     useLayoutEffect(() => {
-      committedRows.push(shown);
+      if (
+        !committedRows.at(-1)?.every((id, i) => id === shown[i]) ||
+        committedRows.at(-1)?.length !== shown.length
+      )
+        committedRows.push(shown);
     });
-    useWindowKeepsNewestRow({
-      activeTimelineRange: range,
-      eventId: undefined,
-      roomRowCount: rows.length,
-      setTimeline,
-    });
+    useCommitRoomWindow(
+      timeline,
+      captureTimelineRows(rows, timeline),
+      range,
+      range,
+      true,
+      false,
+      setTimeline
+    );
     return { paginate, timeline, setTimeline, shown };
   });
   return { ...hook, committedRows, setUnreadInfo, markExpansion, scrollToBottomRef };
@@ -340,7 +349,7 @@ describe('silent scheduled audits', () => {
     expect(visible(roomRun)).toBe(true);
     expect(threadRuns.some(visible)).toBe(false);
     expect(isRowlessTimelineEvent(roomRun)).toBe(false);
-    expect(getTimelineMessageKind(roomRun.getType())).toBeUndefined();
+    expect(getTimelineMessageKind(roomRun)).toBeUndefined();
     for (const invalid of [
       { version: 2 },
       { trigger_event_id: null },
@@ -488,6 +497,27 @@ describe('silent scheduled audits', () => {
     expect(scrollToBottomRef.current.count).toBe(0);
   });
 
+  it('reveals the opening audit beside a full window without mounting older history', async () => {
+    const { mx, room } = fixture();
+    const openingRows = [event('$first', 30), event('$latest', 40)];
+    const events = [
+      cipher('$old-audit', 0),
+      event('$older-message', 10),
+      cipher('$opening-audit', 20),
+      ...openingRows,
+    ];
+    for (const item of events) {
+      room.getUnfilteredTimelineSet().addLiveEvent(item, { addToState: false });
+    }
+    mockAuditDecrypt(mx);
+    const { result, committedRows } = renderRoomAuditWindow(mx, room, openingRows.length);
+    expect(result.current.shown).toEqual(ids(openingRows));
+    await waitFor(() =>
+      expect(result.current.shown).toEqual(['$opening-audit', ...ids(openingRows)])
+    );
+    expect(committedRows.every((rows) => rows.at(-1) === '$latest')).toBe(true);
+  });
+
   it('keeps the scroll window stable when a backward audit decrypts before the rest of its page', async () => {
     const { mx, room } = fixture();
     const roomSet = room.getUnfilteredTimelineSet();
@@ -523,7 +553,10 @@ describe('silent scheduled audits', () => {
     });
     const { result } = renderRoomAuditWindow(mx, room, 20);
     act(() =>
-      result.current.setTimeline((timeline) => ({ ...timeline, range: { start: 0, end: 100 } }))
+      result.current.setTimeline((timeline) => ({
+        ...timeline,
+        window: anchorTimelineWindow(captureTimelineRows(existing), { start: 0, end: 100 }, true),
+      }))
     );
     let page!: Promise<void>;
     try {
@@ -534,7 +567,6 @@ describe('silent scheduled audits', () => {
       await act(async () => auditKey.resolve());
       expect(room.findEventById('$past-audit')?.getType()).toBe(SILENT_SCHEDULE_RUN_EVENT_TYPE);
       expect(room.findEventById('$past-message')?.isBeingDecrypted()).toBe(true);
-      expect(result.current.timeline.range).toEqual({ start: 0, end: 100 });
       expect(result.current.shown).toEqual(ids(existing));
     } finally {
       await act(async () => {
@@ -544,7 +576,6 @@ describe('silent scheduled audits', () => {
       });
       cached.mockRestore();
     }
-    expect(result.current.timeline.range).toEqual({ start: 2, end: 102 });
     expect(result.current.shown).toEqual(ids(existing));
   });
 
@@ -574,7 +605,6 @@ describe('silent scheduled audits', () => {
     expect(result.current.timeline).toBe(initial);
     expect(result.current.shown).toEqual(['$batch-tail']);
     await act(async () => keys[1]!.resolve());
-    expect(result.current.timeline.range).toEqual({ start: 0, end: 3 });
     expect(result.current.shown).toEqual(['$batch-first', '$batch-last', '$batch-tail']);
   });
 
@@ -598,11 +628,9 @@ describe('silent scheduled audits', () => {
     const { result, committedRows } = renderRoomAuditWindow(mx, room, 20);
     await waitFor(() => expect(result.current.shown).toEqual(['$ready-audit', '$newest']));
     expect(waiting.isDecryptionFailure()).toBe(true);
-    expect(result.current.timeline.range).toEqual({ start: 0, end: 2 });
     const commitsBeforeKey = committedRows.length;
 
     await act(async () => decrypt(waiting));
-    expect(result.current.timeline.range).toEqual({ start: 0, end: 3 });
     // A repaint followed by the newest-row fallback would also reach end=3, but the first commit
     // would drop the newest message and move the scroll anchor before the fallback ran.
     expect(committedRows.slice(commitsBeforeKey)).toEqual([
@@ -1035,7 +1063,12 @@ describe('silent scheduled audits', () => {
                   is_error: true,
                   result_preview: 'Sensor offline',
                 },
-                { tool_name: 'record_status' },
+                {
+                  tool_name: 'record_status',
+                  tool_call_id: 'record',
+                  type: 'tool_call_started',
+                },
+                { tool_name: 'record_status', tool_call_id: 'record' },
               ],
             },
             'io.mindroom.ai_run': {
@@ -1105,7 +1138,12 @@ describe('silent scheduled audits', () => {
       expect(screen.getByText(/Example Model.*60 tokens/)).toBeTruthy();
       expect(screen.getByText(/\$0\.02/)).toBeTruthy();
       expect(screen.getAllByText('read_sensor')).toHaveLength(1);
-      expect(screen.getByText('record_status')).toBeTruthy();
+      expect(
+        screen
+          .getByText('record_status')
+          .closest('[data-live-step]')
+          ?.getAttribute('data-live-step')
+      ).toBe('done');
     }
   );
 
@@ -1216,7 +1254,7 @@ describe('silent scheduled audits', () => {
     if (label !== '@sample') expect(screen.queryByText('@sample')).toBeNull();
   });
 
-  it('shows each completed execution of a reused call ID in wire order, including its failure', () => {
+  it.each([3, undefined])('folds reused call IDs in legacy traces (version %s)', (version) => {
     const call = { tool_name: 'sample_sensor', tool_call_id: 'reused' };
     const audit = readSilentRun(
       run(
@@ -1225,7 +1263,7 @@ describe('silent scheduled audits', () => {
         {},
         {
           'io.mindroom.tool_trace': {
-            version: 3,
+            version,
             events: [
               { ...call, type: 'tool_call_started' },
               { ...call, type: 'tool_call_completed', is_error: true, result_preview: 'Offline' },
@@ -1255,6 +1293,64 @@ describe('silent scheduled audits', () => {
       .forEach((button) => fireEvent.click(button));
     expect(screen.getByText('Offline')).toBeTruthy();
     expect(screen.getByText('Sample read')).toBeTruthy();
+  });
+
+  it('keeps separate version 2 audit rows when a refusal reuses an interrupted call ID', () => {
+    const call = { tool_name: 'echo', tool_call_id: 'a' };
+    const audit = readSilentRun(
+      run(
+        '$reused-after-restart',
+        10,
+        {},
+        {
+          'io.mindroom.tool_trace': {
+            version: 2,
+            events: [
+              { ...call, type: 'tool_call_started', args_preview: 'text=before' },
+              {
+                ...call,
+                type: 'tool_call_completed',
+                is_error: true,
+                result_preview: 'Invalid tool arguments',
+              },
+            ],
+          },
+        }
+      )
+    )!;
+    render(<SilentRunBreak runs={[audit]} />);
+    fireEvent.click(screen.getByRole('button', { name: /Checked once.*1 tool error/ }));
+    const rows = screen
+      .getAllByText('echo')
+      .map((tool) => tool.closest<HTMLElement>('[data-live-step]')!);
+    expect(rows.map((row) => row.dataset.liveStep)).toEqual(['waiting', 'failed']);
+    const interrupted = within(rows[0]!);
+    const refused = within(rows[1]!);
+    expect(interrupted.getByText(/before/)).toBeTruthy();
+    fireEvent.click(refused.getByRole('button', { name: /echo/ }));
+    expect(refused.getByText('Invalid tool arguments')).toBeTruthy();
+    expect(refused.queryByText(/before/)).toBeNull();
+  });
+
+  it('shows a silent run handoff as history without a result or errors', () => {
+    const call = {
+      ...handoff.trace.events[1],
+      args_preview: undefined,
+      is_error: true,
+      started_at: 100,
+      ended_at: 120,
+      result_preview: 'Not a result.',
+    };
+    const audit = readSilentRun(
+      run('$handoff', 10, {}, { 'io.mindroom.tool_trace': { version: 2, events: [call] } })
+    )!;
+    render(<SilentRunBreak runs={[audit]} />);
+    const pill = screen.getByRole('button', { name: /Checked once/ });
+    fireEvent.click(pill);
+    const step = screen.getByText('Continued in background').closest('[data-live-step]');
+    expect(step?.getAttribute('data-live-step')).toBe('handedOff');
+    expect(step?.querySelector('button, [data-live-step-elapsed]')).toBeNull();
+    expect(pill.textContent).not.toMatch(/tool errors?/);
   });
 
   it('shows the truncation notice when only the tool trace was truncated', () => {

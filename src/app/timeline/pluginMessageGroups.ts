@@ -92,6 +92,7 @@ type GroupRows = {
   timelineSetFor: (event: MatrixEvent) => EventTimelineSet;
   isHidden: (event: MatrixEvent) => boolean;
   isGroupingBoundary?: (event: MatrixEvent) => boolean;
+  splitGroupBefore?: (previousId: string, id: string) => boolean;
   isFoldBreak?: (eventId: string) => boolean;
   isQuietMarker?: (event: MatrixEvent) => boolean;
   breakBeforeEventIds?: ReadonlySet<string>;
@@ -347,7 +348,7 @@ export const planPluginMessageGroups = (
       rows.isGroupingBoundary?.(event) ||
       !sender ||
       event.getStateKey() !== undefined ||
-      getTimelineMessageKind(type) !== 'message' ||
+      getTimelineMessageKind(event) !== 'message' ||
       event.isRedacted() ||
       isAwaitingDecryption(event) ||
       eventId === rows.threadId ||
@@ -410,7 +411,8 @@ export const planPluginMessageGroups = (
     if (
       active &&
       previous &&
-      (active.matched.renderer !== matched.renderer ||
+      (rows.splitGroupBefore?.(previous.pluginEvent.eventId, eventId) ||
+        active.matched.renderer !== matched.renderer ||
         active.key !== key ||
         active.prefix !== prefix ||
         previous.pluginEvent.roomId !== pluginEvent.roomId ||
