@@ -4,7 +4,10 @@ import type { IEvent, Thread } from 'matrix-js-sdk';
 import { Feature, ServerSupport } from 'matrix-js-sdk/lib/feature';
 import { FeatureSupport, Thread as SdkThread, ThreadEvent } from 'matrix-js-sdk/lib/models/thread';
 import { setReplacementRetentionPolicy } from 'matrix-js-sdk/lib/models/relations';
+import type { CryptoBackend } from 'matrix-js-sdk/lib/common-crypto/CryptoBackend';
 import { getReleasableEdits } from '../../../matrix/room';
+import { planVoiceTranscripts } from '../../../messages/voiceTranscripts';
+import { deferred } from '../../../threads/open/test-utils/deferred';
 import { createBackfillScheduler } from '../backfillScheduler';
 import { scheduleReconcile } from '../reconciler';
 import { createInitializedThreadForRoot } from '../../sdk/threadBootstrapSdk';
@@ -114,6 +117,140 @@ describe('reconciler SDK thread injection', () => {
     SdkThread.hasServerSideSupport = support;
     vi.restoreAllMocks();
   });
+
+  it.each([
+    ['divergent with network age', true, 120_000],
+    ['divergent without network age', true, undefined],
+    ['divergent with invalid network age', true, -1],
+    ['matching without repair', false, 120_000],
+  ] as const)(
+    'preserves pending voice identity and the correct age: %s',
+    async (_case, diverged, age) => {
+      const now = 1_800_000_000_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      const { mx, room, root, mapper } = setup();
+      const fetch = vi.spyOn(mx, 'fetchRelations').mockResolvedValue({ chunk: [] });
+      const sdkThread = createInitializedThreadForRoot(room, root);
+      const viewerId = '@alice:example.org';
+      const voiceTs = now - 135_000;
+      const voice = {
+        ...reply(1),
+        type: 'm.room.encrypted',
+        sender: viewerId,
+        origin_server_ts: voiceTs,
+        content: {
+          ciphertext: 'fixture ciphertext',
+          session_id: 'fixture session',
+          'm.relates_to': { rel_type: 'm.thread', event_id: ROOT },
+        },
+      };
+      const missing = { ...reply(2), sender: '@bob:example.org', origin_server_ts: now - 130_000 };
+      const recent = { ...reply(3), sender: missing.sender, origin_server_ts: now - 20_000 };
+      const placed = mapper(recent);
+      sdkThread.addEvents([placed], false);
+      await settle();
+
+      const cached = { ...voice, unsigned: { age: 1_000 } };
+      const held = new MatrixEvent(cached);
+      const incoming = { ...voice, ...(age === undefined ? {} : { unsigned: { age } }) };
+      const clearEvent = {
+        type: 'm.room.message',
+        content: {
+          msgtype: 'm.audio',
+          body: 'voice.ogg',
+          url: 'mxc://example.org/voice',
+          'org.matrix.msc3245.voice': {},
+          'm.relates_to': voice.content['m.relates_to'],
+        },
+      };
+      const key = deferred<{ clearEvent: typeof clearEvent }>();
+      const decryption = held.attemptDecryption({
+        decryptEvent: () => key.promise,
+      } as unknown as CryptoBackend);
+      fetch.mockResolvedValue({
+        chunk: [recent, ...(diverged ? [missing] : []), incoming] as IEvent[],
+      });
+      const insertedTimestamps: number[] = [];
+      const addEvents = sdkThread.addEvents.bind(sdkThread);
+      vi.spyOn(sdkThread, 'addEvents').mockImplementation((events, ...args) => {
+        for (const event of events)
+          if (event === held) insertedTimestamps.push(event.localTimestamp);
+        return addEvents(events, ...args);
+      });
+      const write = deferred<boolean>();
+      const persistRepair = vi.fn(() => ({
+        rawEvents: [],
+        loadedReplyCount: 0,
+        write: write.promise,
+      }));
+      const onRepaired = vi.fn<(events: readonly MatrixEvent[]) => void>();
+      const job = scheduleReconcile({
+        mx,
+        room,
+        sessionId: 'session',
+        scheduler: createBackfillScheduler({ mx }),
+        roomId: room.roomId,
+        threadId: ROOT,
+        cachedPage: {
+          cacheCoverage: { eventCount: 2, relationSnapshotComplete: true, tailLoaded: true },
+          events: [cached, recent],
+          hydratedEvents: [held, placed],
+          hasMoreBefore: false,
+        },
+        persistRepair,
+        onRepaired,
+      });
+      try {
+        expect(held.getLocalAge()).toBe(1_000);
+        if (diverged) {
+          await vi.waitFor(() => expect(persistRepair).toHaveBeenCalledOnce());
+          expect(sdkThread.events.find((event) => event.getId() === voice.event_id)).toBe(held);
+          expect(held.isBeingDecrypted()).toBe(true);
+          expect(onRepaired).not.toHaveBeenCalled();
+        } else {
+          await expect(job).resolves.toMatchObject({ repaired: false });
+          expect(persistRepair).not.toHaveBeenCalled();
+          expect(onRepaired).not.toHaveBeenCalled();
+          expect(insertedTimestamps).toEqual([]);
+        }
+
+        // The pending key arrives after mapping while the divergent write still blocks publication.
+        clock.mockReturnValue(now + 10_000);
+        key.resolve({ clearEvent });
+        await decryption;
+        expect(held.getType()).toBe('m.room.message');
+        write.resolve(true);
+        await expect(job).resolves.toMatchObject({ repaired: diverged });
+        const events = diverged ? onRepaired.mock.calls[0]![0] : [held, placed];
+        expect(events.find((event) => event.getId() === voice.event_id)).toBe(held);
+        const plan = planVoiceTranscripts({
+          events,
+          viewerId,
+          trustedAccountIds: new Set(),
+          getContent: (event) => event.getContent(),
+          ignored: new Set(),
+          revealed: new Set(),
+          expectsAnswer: () => true,
+          hasThreadReplies: () => false,
+        });
+        expect([...plan.pendingVoiceIds]).toEqual(diverged ? [] : [voice.event_id]);
+        const expected = !diverged
+          ? now - 1_000
+          : age !== undefined && age >= 0
+            ? now - age
+            : voiceTs;
+        expect(held.localTimestamp).toBe(expected);
+        if (diverged) expect(insertedTimestamps).toEqual([expected]);
+        expect(held.getUnsigned().age).toBe(1_000);
+        expect(incoming.unsigned?.age).toBe(age);
+        expect(placed.localTimestamp).toBe(recent.origin_server_ts);
+      } finally {
+        key.resolve({ clearEvent });
+        write.resolve(false);
+        await Promise.allSettled([decryption, job]);
+      }
+    }
+  );
 
   it('adds history older than the SDK window as backfill, not as new replies', async () => {
     const env = setup();

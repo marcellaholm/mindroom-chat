@@ -137,7 +137,7 @@ export {
 type ReaderEventLookup = (id: string) => MatrixEvent | undefined;
 type ReaderEvents = {
   findOwnedEvent: ReaderEventLookup;
-  onReuse?: (event: MatrixEvent) => void;
+  onReuse?: (event: MatrixEvent, rawEvent: Partial<IEvent>) => void;
 };
 
 export const indexEncryptedReaderEvents = (
@@ -300,7 +300,7 @@ export const createPreferLiveEventMapper = (
         canReusePendingEncryptedEvent(room, held, eventId) &&
         sameReaderWire(held.event, rawEvent)
       ) {
-        reader.onReuse?.(held);
+        reader.onReuse?.(held, rawEvent);
         return held;
       }
     }

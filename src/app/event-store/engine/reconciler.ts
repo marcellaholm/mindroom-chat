@@ -432,8 +432,20 @@ const runThreadReconcilePass = async ({
       : []
   );
   const mapper = mx.getEventMapper();
-  const preferLive = createPreferLiveEventMapper(room, mapper, {
-    findOwnedEvent: indexEncryptedReaderEvents(cachedPage?.hydratedEvents),
+  const findOwnedEvent = indexEncryptedReaderEvents(cachedPage?.hydratedEvents);
+  let borrowedTimestamps: Map<MatrixEvent, number> | undefined;
+  const mapFetchedEvent = createPreferLiveEventMapper(room, mapper, {
+    findOwnedEvent,
+    onReuse: (event, raw) => {
+      const age = raw.unsigned?.age;
+      const localTimestamp =
+        typeof age === 'number' && Number.isFinite(age) && age >= 0
+          ? Date.now() - age
+          : raw.origin_server_ts;
+      if (typeof localTimestamp === 'number' && Number.isFinite(localTimestamp)) {
+        (borrowedTimestamps ??= new Map()).set(event, localTimestamp);
+      }
+    },
   });
 
   const scan = await scanThreadRelations({
@@ -446,7 +458,7 @@ const runThreadReconcilePass = async ({
     cachedEventIds: new Set(cachedRevisions.keys()),
     signal,
     debugTraceId,
-    preferLive,
+    preferLive: mapFetchedEvent,
     continuationStore,
   });
   const {
@@ -540,6 +552,12 @@ const runThreadReconcilePass = async ({
     return { repaired: false, fetchedCount, iterations, aborted: false };
   }
 
+  // A borrowed pending event skipped SDK construction. Give it the age a fresh network
+  // event would have had before the repair inserts or publishes it, without changing its wire.
+  if (borrowedTimestamps) {
+    for (const [event, localTimestamp] of borrowedTimestamps) event.localTimestamp = localTimestamp;
+  }
+
   // Inject the fetched tail before hydration so SDK thread indices and the
   // cache-first render fallback converge on the same MatrixEvent instances.
   // `addEvents` is idempotent by event id.
@@ -568,7 +586,7 @@ const runThreadReconcilePass = async ({
   const cachedSnapshotEvents = cachedPage
     ? resolveCachedSnapshotEventsForRepair({
         cachedPage,
-        preferLive,
+        preferLive: createPreferLiveEventMapper(room, mapper, { findOwnedEvent }),
         room,
       })
     : [];
