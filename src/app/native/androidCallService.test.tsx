@@ -104,7 +104,7 @@ const mountRoomCall = async () => {
   const store = createStore();
   const call = createFakeCall('!room:example', 'Standup', { phase: 'connected', microphone: true });
   store.set(activeCallAtom, { kind: 'room', call } as unknown as ActiveCall);
-  return { call, renderer: await mountService(store) };
+  return { call, renderer: await mountService(store), store };
 };
 
 const setAppActive = (isActive: boolean) =>
@@ -280,7 +280,7 @@ describe('androidCallService', () => {
     }
   );
 
-  it('retries on foreground after rejection, but not during hangup', async () => {
+  it('retries a rejected refresh on foreground, but not during hangup', async () => {
     enableAndroidPlugin();
     const { call, renderer } = await mountRoomCall();
     await act(async () => call.update({ microphoneTrack: { id: 'mic-track' } }));
@@ -301,45 +301,78 @@ describe('androidCallService', () => {
     expect(pluginMocks.stop).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['failed', 'unmount'] as const)('stops on %s after a rejected refresh', async (end) => {
+  it('stops on failure after a rejected refresh', async () => {
     enableAndroidPlugin();
     const { call, renderer } = await mountRoomCall();
-
     pluginMocks.start.mockResolvedValueOnce({ active: false });
     await setAppActive(true);
-    expect(pluginMocks.start).toHaveBeenCalledTimes(2);
     expect(pluginMocks.stop).not.toHaveBeenCalled();
-    if (end === 'failed') {
-      await act(async () => call.update({ phase: 'failed' }));
-      await setAppActive(true);
-      expect(pluginMocks.start).toHaveBeenCalledTimes(2);
-      expect(pluginMocks.stop).toHaveBeenCalledTimes(1);
-    }
+
+    await act(async () => call.update({ phase: 'failed' }));
+    await setAppActive(true);
+    expect(pluginMocks.start).toHaveBeenCalledTimes(2);
+    expect(pluginMocks.stop).toHaveBeenCalledTimes(1);
     act(() => renderer.unmount());
     expect(pluginMocks.stop).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['end', 'unmount'] as const)('drops a queued refresh after %s', async (exit) => {
-    enableAndroidPlugin();
-    const { call, renderer } = await mountRoomCall();
-    const finishStart = holdNextStart();
-    await setAppActive(true);
-    await setAppActive(true); // Queued behind the held refresh.
-    expect(pluginMocks.start).toHaveBeenCalledTimes(2);
+  it.each(['during leave', 'after leave', 'after unmount'])(
+    'drops a queued refresh and stops once when the reply arrives %s',
+    async (reply) => {
+      enableAndroidPlugin();
+      const { call, renderer } = await mountRoomCall();
+      const finishStart = holdNextStart();
+      await setAppActive(true);
+      await setAppActive(true);
 
-    if (exit === 'end') await act(async () => call.update({ leaving: true }));
-    else act(() => renderer.unmount());
+      const duringLeave = reply === 'during leave';
+      if (reply === 'after unmount') act(() => renderer.unmount());
+      else await act(async () => call.update(duringLeave ? { leaving: true } : { phase: 'ended' }));
+      expect(pluginMocks.stop).toHaveBeenCalledTimes(duringLeave ? 0 : 1);
+      await act(async () => finishStart({ active: true }));
+      expect(pluginMocks.start).toHaveBeenCalledTimes(2);
+      expect(pluginMocks.stop).toHaveBeenCalledTimes(duringLeave ? 0 : 1);
 
-    const stopsBeforeEnd = exit === 'end' ? 0 : 1;
-    expect(pluginMocks.stop).toHaveBeenCalledTimes(stopsBeforeEnd);
-    await act(async () => finishStart({ active: true }));
-    expect(pluginMocks.start).toHaveBeenCalledTimes(2);
-    if (exit === 'end') {
-      expect(pluginMocks.stop).not.toHaveBeenCalled();
-      await act(async () => call.update({ phase: 'ended' }));
-      act(() => renderer.unmount());
+      if (duringLeave) await act(async () => call.update({ phase: 'ended' }));
+      if (reply !== 'after unmount') act(() => renderer.unmount());
+      expect(pluginMocks.stop).toHaveBeenCalledTimes(1);
     }
-    // Clean up a late acceptance without replaying the queued refresh.
-    expect(pluginMocks.stop).toHaveBeenCalledTimes(stopsBeforeEnd + 1);
-  });
+  );
+
+  it.each(['initial start', 'foreground refresh'])(
+    'stops before starting the next call while the old %s reply is held',
+    async (pending) => {
+      enableAndroidPlugin();
+      const initial = pending === 'initial start';
+      const initialReply = initial ? holdNextStart() : undefined;
+      const { renderer, store } = await mountRoomCall();
+      const finishStart = initialReply ?? holdNextStart();
+      if (!initial) await setAppActive(true);
+      await setAppActive(true);
+
+      const next = createFakeCall('!next:example', 'Next call', {
+        phase: 'connected',
+        microphone: true,
+      });
+      await act(async () => {
+        store.set(activeCallAtom, { kind: 'room', call: next } as unknown as ActiveCall);
+      });
+      const starts = initial ? 2 : 3;
+      expect(pluginMocks.start).toHaveBeenCalledTimes(starts);
+      expect(pluginMocks.start).toHaveBeenLastCalledWith({ roomName: 'Next call' });
+      expect(pluginMocks.stop).toHaveBeenCalledTimes(1);
+      const submissions = pluginMocks.start.mock.invocationCallOrder;
+      const stop = pluginMocks.stop.mock.invocationCallOrder[0]!;
+      expect(submissions.at(-2)).toBeLessThan(stop);
+      expect(stop).toBeLessThan(submissions.at(-1)!);
+
+      await act(async () => finishStart({ active: true }));
+      expect(pluginMocks.start).toHaveBeenCalledTimes(starts);
+      expect(pluginMocks.stop).toHaveBeenCalledTimes(1);
+      await act(async () => next.update({ phase: 'ended' }));
+      expect(pluginMocks.stop).toHaveBeenCalledTimes(2);
+      act(() => renderer.unmount());
+      expect(pluginMocks.stop).toHaveBeenCalledTimes(2);
+    }
+  );
 });

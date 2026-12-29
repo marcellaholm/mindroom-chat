@@ -157,7 +157,9 @@ function AndroidCallServiceSync() {
       (originRoomId ? mx.getRoom(originRoomId)?.name : undefined) || call.room.name || undefined;
 
     const stopService = () => {
-      if (!stopNeeded) return;
+      if (!stopNeeded && !starting) return;
+      // Android dispatches bridge calls in order, so stop need not wait for the start reply.
+      starting = false;
       stopNeeded = false;
       void stopAndroidCallService();
     };
@@ -183,13 +185,10 @@ function AndroidCallServiceSync() {
       queuedRetry = undefined;
       lastAttemptKey = attemptKey;
       void startAndroidCallService(getRoomName()).then((started) => {
+        if (!starting) return; // Teardown already handled this submission.
         starting = false;
         // A rejected refresh does not stop a previously accepted service.
         stopNeeded ||= started;
-        if (disposed || !isLiveCallPhase(call.getState().phase)) {
-          stopService();
-          return;
-        }
         if (call.stopped) return;
         lastStartAccepted = started;
         if (queuedRetry === 'force' || (!started && queuedRetry === 'retry')) sync(true);
