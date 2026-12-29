@@ -5,9 +5,13 @@ import {
   isUndecryptedApprovalCandidate,
   MINDROOM_TOOL_APPROVAL_EVENT,
 } from '../../matrix/protocol/toolApproval';
-import { createPreferLiveEventMapper, createThreadSeedEventMapper } from '../cache/eventRepository';
-import { createThreadOpenSeedRequestLookup } from '../cache/threadOpenSeedCache';
+import {
+  createPreferLiveEventMapper,
+  createThreadDiscoverySeedEventMapper,
+} from '../cache/eventRepository';
 import type { BackfillJobKind, BackfillScheduler } from './backfillScheduler';
+
+const APPROVAL_REQUEST_TIMEOUT_MS = 15_000;
 
 /** Why approval history is incomplete; the view names it in the app language. */
 export type ThreadApprovalHistoryError = 'unavailable' | 'undecryptable' | 'unloadable';
@@ -48,31 +52,32 @@ export const enqueueThreadApprovalBackfill = (
         origin?: MatrixEvent
       ) => {
         const onePage = relation === RelationType.Thread && eventType === 'm.room.message';
-        const captureSeed =
+        const seed =
           encrypted && relation === RelationType.Thread
-            ? createThreadOpenSeedRequestLookup(room, threadId)
+            ? createThreadDiscoverySeedEventMapper(mx, room, threadId)
             : undefined;
-        const shouldStop = () => signal.aborted || (!!captureSeed && mx.getRoom(roomId) !== room);
+        const shouldStop = () => signal.aborted || (!!seed && mx.getRoom(roomId) !== room);
         let from: string | undefined;
         const seen = new Set<string>();
         do {
           if (shouldStop()) return;
-          const readSeed = captureSeed?.();
+          seed?.observe();
           const page = await mx.fetchRelations(roomId, target, relation, eventType, {
             dir: Direction.Backward,
             limit: 100,
+            abortSignal: signal,
+            localTimeoutMs: APPROVAL_REQUEST_TIMEOUT_MS,
             ...(from ? { from } : {}),
           });
           if (shouldStop()) return;
-          const findOwnedEvent = readSeed?.();
-          const mapPageEvent = findOwnedEvent
-            ? createThreadSeedEventMapper(mx, room, threadId, { decrypt: false, findOwnedEvent })
-            : mapEvent;
+          seed?.observe();
           const mapped = page.chunk
             .filter((raw) => !onePage || isToolApprovalContent(raw.type, raw.content ?? {}))
             .map((raw) => {
               const map =
-                raw.room_id === undefined || raw.room_id === roomId ? mapPageEvent : mapEvent;
+                seed && (raw.room_id === undefined || raw.room_id === roomId)
+                  ? seed.mapEvent
+                  : mapEvent;
               return map({ ...raw, room_id: roomId });
             });
           const decryptions = await Promise.allSettled(

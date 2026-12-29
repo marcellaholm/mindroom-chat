@@ -57,8 +57,8 @@ const decisionOf = (card: ReturnType<typeof cardOf>) => ({
     'm.new_content': { ...card.content, status: 'approved' },
   },
 });
-const setup = () => {
-  const mx = createClient({ baseUrl: 'https://matrix.example.org' });
+const setup = (fetchFn?: typeof fetch) => {
+  const mx = createClient({ baseUrl: 'https://matrix.example.org', ...(fetchFn && { fetchFn }) });
   const room = new Room(roomId, mx, '@alice:example.org');
   mx.store.storeRoom(room);
   return { mx, room, scheduler: createBackfillScheduler({ mx }) };
@@ -211,7 +211,12 @@ describe('thread approval backfill', () => {
         threadId,
         RelationType.Thread,
         'm.room.message',
-        { dir: Direction.Backward, limit: 100 },
+        {
+          dir: Direction.Backward,
+          limit: 100,
+          abortSignal: expect.any(AbortSignal),
+          localTimeoutMs: 15_000,
+        },
       ],
     ]);
   });
@@ -300,6 +305,10 @@ describe('thread approval backfill', () => {
     ['narrowed', 2, true],
     ['narrowed-before-target-page', 2, true],
     ['narrowed-after-later-page-start', 2, true],
+    ['widens-then-narrows-before-third-page', 3, true],
+    ['readable-then-omitted', 3, false],
+    ['duplicated-then-omitted', 3, false],
+    ['redacted-then-republished', 3, false],
     ['conflicting', 1, false],
     ['redacted', 1, false],
     ['cleared', 1, false],
@@ -337,16 +346,31 @@ describe('thread approval backfill', () => {
     await reply.attemptDecryption(crypto);
     expect(reply.isDecryptionFailure()).toBe(true);
 
-    const recent = new MatrixEvent({ ...card, event_id: '$recent' });
+    const targetOnThirdPage = seedPage === 3;
+    const recentWire = {
+      ...card,
+      event_id: '$recent',
+      type: 'm.room.message',
+      content: { msgtype: 'm.text', body: 'Recent', 'm.relates_to': wire.content['m.relates_to'] },
+    };
+    const recent = new MatrixEvent(recentWire);
     if (change !== 'arrived') {
-      const initial = change === 'narrowed-after-later-page-start' ? recent : reply;
+      const initial =
+        change === 'widens-then-narrows-before-third-page' ||
+        change === 'narrowed-after-later-page-start'
+          ? recent
+          : reply;
       saveThreadOpenSeedSnapshot(room, threadId, [initial]);
     }
     const page = deferred<{ chunk: IEvent[] }>();
+    const first = deferred<{ chunk: IEvent[]; next_batch: string }>();
+    const second = deferred<{ chunk: IEvent[]; next_batch: string }>();
     const fetch = vi
       .spyOn(mx, 'fetchRelations')
       .mockImplementation(async (_room, _target, relation, _type, options) => {
         if (relation !== RelationType.Thread) return { chunk: [] };
+        if (targetOnThirdPage && !options?.from) return first.promise;
+        if (targetOnThirdPage && options?.from === 'second') return second.promise;
         if (seedPage === 2 && !options?.from) {
           if (change === 'narrowed-before-target-page')
             saveThreadOpenSeedSnapshot(room, threadId, [recent]);
@@ -358,6 +382,30 @@ describe('thread approval backfill', () => {
       });
     const job = enqueueThreadApprovalBackfill(mx, scheduler, roomId, threadId);
     try {
+      if (targetOnThirdPage) {
+        await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+        const observed = [recent];
+        if (change === 'readable-then-omitted') {
+          const readable = new MatrixEvent(structuredClone(wire));
+          await readable.attemptDecryption({
+            decryptEvent: async () => ({ clearEvent: card }),
+          } as unknown as CryptoBackend);
+          observed.push(readable);
+        } else if (change === 'duplicated-then-omitted') {
+          observed.push(reply, reply);
+        } else if (change === 'redacted-then-republished') {
+          observed.push(new MatrixEvent(redacted(card).unsigned.redacted_because));
+        } else observed.push(reply);
+        saveThreadOpenSeedSnapshot(room, threadId, observed);
+        first.resolve({ chunk: [recentWire], next_batch: 'second' });
+        await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+        saveThreadOpenSeedSnapshot(
+          room,
+          threadId,
+          change === 'redacted-then-republished' ? [recent, reply] : [recent]
+        );
+        second.resolve({ chunk: [{ ...recentWire, event_id: '$middle' }], next_batch: 'third' });
+      }
       await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(seedPage));
       if (change === 'cleared') clearRoomThreadOpenSeedSnapshots(room);
       if (change === 'replaced-room')
@@ -370,7 +418,7 @@ describe('thread approval backfill', () => {
             : change === 'redacted'
               ? new MatrixEvent(redacted(card).unsigned.redacted_because)
               : recent;
-      if (change !== 'narrowed-before-target-page')
+      if (!targetOnThirdPage && change !== 'narrowed-before-target-page')
         saveThreadOpenSeedSnapshot(room, threadId, [newer]);
       page.resolve({ chunk: [wire] });
       const result = await job;
@@ -386,6 +434,8 @@ describe('thread approval backfill', () => {
       expect(decryptEvent).toHaveBeenCalledTimes(2);
       expect(decryptEvent.mock.calls[1]?.[0] === reply).toBe(reuse);
     } finally {
+      first.resolve({ chunk: [], next_batch: '' });
+      second.resolve({ chunk: [], next_batch: '' });
       page.resolve({ chunk: [] });
     }
   });
@@ -418,6 +468,49 @@ describe('thread approval backfill', () => {
     release({ chunk: [original], next_batch: 'more' });
     await outcome;
     expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('aborts a stalled discovery request on Back so its queued replacement can run', async () => {
+    const stalled = deferred<Response>();
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockImplementationOnce(() => stalled.promise)
+      .mockImplementation(async () => Response.json({ chunk: [] }));
+    const { mx, room, scheduler } = setup(fetch);
+    vi.spyOn(room, 'hasEncryptionStateEvent').mockReturnValue(true);
+    const relations = vi.spyOn(mx, 'fetchRelations');
+    const first = enqueueThreadApprovalBackfill(mx, scheduler, roomId, threadId).catch(
+      () => undefined
+    );
+    let replacement: ReturnType<typeof enqueueThreadApprovalBackfill> | undefined;
+    try {
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+      const transportSignal = fetch.mock.calls[0]?.[1]?.signal;
+      const options = relations.mock.calls[0]?.[4];
+      expect(scheduler.abort(roomId, threadId, 'thread-approvals')).toBe(true);
+      replacement = enqueueThreadApprovalBackfill(mx, scheduler, roomId, threadId);
+      // The real patched SDK must settle even if the transport has not answered yet.
+      await vi.waitFor(
+        () =>
+          expect({
+            transportAborted: transportSignal?.aborted,
+            schedulerAborted: options?.abortSignal?.aborted,
+            timeout: options?.localTimeoutMs,
+            requests: fetch.mock.calls.length,
+          }).toEqual({
+            transportAborted: true,
+            schedulerAborted: true,
+            timeout: 15_000,
+            requests: 2,
+          }),
+        { timeout: 500 }
+      );
+      await expect(replacement).resolves.toEqual({ events: [], repairedEventIds: [] });
+    } finally {
+      stalled.resolve(Response.json({ chunk: [] }));
+      await first;
+      await replacement?.catch(() => undefined);
+    }
   });
 });
 
