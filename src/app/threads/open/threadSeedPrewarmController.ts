@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import type { MatrixClient, Room } from 'matrix-js-sdk';
 import { logTimelineDebug } from '../../diagnostics/timelineDebug';
 import {
-  createPreferLiveEventMapper,
+  createThreadSeedEventMapper,
   loadThreadCachedSnapshot,
 } from '../../event-store/cache/eventRepository';
 import { mergeThreadBackfillEvents } from '../../event-store/cache/threadCacheSnapshot';
@@ -72,7 +72,8 @@ export const useThreadSeedPrewarmController = ({
                   sessionId,
                   roomId: room.roomId,
                   threadId,
-                  mapEvent: createPreferLiveEventMapper(room, mx.getEventMapper()),
+                  mapEvent: createThreadSeedEventMapper(mx, room, threadId),
+                  shouldContinue: () => !signal.aborted && isCurrent(),
                 });
                 if (signal.aborted || !isCurrent()) return;
 

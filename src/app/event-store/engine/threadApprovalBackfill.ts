@@ -5,7 +5,7 @@ import {
   isUndecryptedApprovalCandidate,
   MINDROOM_TOOL_APPROVAL_EVENT,
 } from '../../matrix/protocol/toolApproval';
-import { createPreferLiveEventMapper } from '../cache/eventRepository';
+import { createPreferLiveEventMapper, createThreadSeedEventMapper } from '../cache/eventRepository';
 import type { BackfillJobKind, BackfillScheduler } from './backfillScheduler';
 
 /** Why approval history is incomplete; the view names it in the app language. */
@@ -57,9 +57,18 @@ export const enqueueThreadApprovalBackfill = (
             ...(from ? { from } : {}),
           });
           if (signal.aborted) return;
+          // The cache may have published a reader while discovery's request was in flight.
+          const mapPageEvent =
+            encrypted && relation === RelationType.Thread
+              ? createThreadSeedEventMapper(mx, room, threadId, { decrypt: false })
+              : mapEvent;
           const mapped = page.chunk
             .filter((raw) => !onePage || isToolApprovalContent(raw.type, raw.content ?? {}))
-            .map((raw) => mapEvent({ ...raw, room_id: roomId }));
+            .map((raw) => {
+              const map =
+                raw.room_id === undefined || raw.room_id === roomId ? mapPageEvent : mapEvent;
+              return map({ ...raw, room_id: roomId });
+            });
           const decryptions = await Promise.allSettled(
             mapped.map((event) => mx.decryptEventIfNeeded(event))
           );

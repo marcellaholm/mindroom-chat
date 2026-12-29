@@ -1,11 +1,20 @@
 import 'fake-indexeddb/auto';
-import { MatrixEvent, RelationType, type IEvent, type Room } from 'matrix-js-sdk';
+import {
+  createClient,
+  EventStatus,
+  MatrixEvent,
+  RelationType,
+  Room,
+  type IEvent,
+} from 'matrix-js-sdk';
+import type { CryptoBackend } from 'matrix-js-sdk/lib/common-crypto/CryptoBackend';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetCacheHealthForTesting } from './cacheHealth';
 import {
   collectLegacyStandaloneReplaceIds,
   collectStateTargetEvents,
   createPreferLiveEventMapper,
+  createThreadSeedEventMapper,
   loadThreadCachedPaginationSnapshot,
   loadThreadCachedSnapshot,
   loadRoomCachedBackStateSnapshot,
@@ -81,6 +90,116 @@ const makeSdkStyleMapper = (live: MatrixEvent) =>
     if (replacement) live.makeReplaced(mapRawEvent(replacement));
     return live;
   });
+
+describe('reader fallback for an encrypted wire revision', () => {
+  const raw = {
+    ...makeRawMessage('$target', 'unused'),
+    type: 'm.room.encrypted',
+    content: {
+      ciphertext: 'same cipher',
+      session_id: 'same session',
+      'm.relates_to': { rel_type: RelationType.Thread, event_id: '$root' },
+    },
+    unsigned: { age: 10 },
+  };
+  const fixture = (held = mapRawEvent(structuredClone(raw)), live?: MatrixEvent) => {
+    const room = { roomId: raw.room_id, findEventById: () => live } as unknown as Room;
+    const map = vi.fn(mapRawEvent);
+    const getOwnedEvents = vi.fn(() => [held]);
+    return {
+      held,
+      map,
+      getOwnedEvents,
+      read: createPreferLiveEventMapper(room, map, { getOwnedEvents }),
+    };
+  };
+
+  it('reuses a separately read copy of the full wire, ignoring only unsigned age', () => {
+    const { held, map, getOwnedEvents, read } = fixture();
+    expect(read({ ...structuredClone(raw), unsigned: { age: 20 } })).toBe(held);
+    expect(read({ ...structuredClone(raw), unsigned: {} })).toBe(held);
+    expect(getOwnedEvents).toHaveBeenCalledTimes(1);
+    expect(map).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { room_id: '!another:example.org' },
+    { sender: '@another:example.org' },
+    { origin_server_ts: 110 },
+    { content: { ...raw.content, ciphertext: 'different wire' } },
+    { content: { ...raw.content, session_id: 'another session' } },
+    {
+      content: {
+        ...raw.content,
+        'm.relates_to': { rel_type: RelationType.Thread, event_id: '$other-root' },
+      },
+    },
+    { unsigned: { age: 20, 'm.relations': { [RelationType.Annotation]: { count: 1 } } } },
+  ])('maps a new object when the wire changed: %o', (change) => {
+    const { held, map, read } = fixture();
+    expect(read({ ...structuredClone(raw), ...change })).not.toBe(held);
+    expect(map).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { state_key: '' },
+    { txn_id: 'transaction' },
+    {
+      content: {
+        ...raw.content,
+        'm.relates_to': { rel_type: RelationType.Replace, event_id: '$other' },
+      },
+    },
+    {
+      unsigned: {
+        'm.relations': { [RelationType.Replace]: makeRawEdit('$edit', '$target', 'new') },
+      },
+    },
+  ])('does not borrow an ineligible event even when the wire agrees: %o', (fields) => {
+    const wire = { ...raw, ...fields };
+    const { held, read } = fixture(mapRawEvent(structuredClone(wire)));
+    expect(read(wire)).not.toBe(held);
+  });
+
+  it('never borrows an applied edit or a local send in place of a fresh mapping', () => {
+    const { held, read } = fixture();
+    held.makeReplaced(mapRawEvent(makeRawEdit('$edit', '$target', 'new')));
+    expect(read(raw)).not.toBe(held);
+    held.makeReplaced(undefined);
+    held.status = EventStatus.SENDING;
+    expect(read(raw)).not.toBe(held);
+  });
+
+  it('does not borrow a redacted owner or delegate an in-flight retry', async () => {
+    const mx = createClient({ baseUrl: 'https://example.org' });
+    const room = new Room(raw.room_id!, mx, raw.sender!);
+    const held = mapRawEvent(structuredClone(raw));
+    const decryptEvent = async () => ({
+      clearEvent: { type: 'm.room.message', content: { body: 'Readable' } },
+    });
+    const decryption = held.attemptDecryption({ decryptEvent } as unknown as CryptoBackend);
+    saveThreadOpenSeedSnapshot(room, '$root', [held]);
+    const map = createThreadSeedEventMapper(mx, room, '$root');
+    try {
+      const retry = vi.spyOn(held, 'attemptDecryption');
+      expect(held.isBeingDecrypted()).toBe(true);
+      expect(map(structuredClone(raw))).toBe(held);
+      expect(retry).not.toHaveBeenCalled();
+      vi.spyOn(held, 'isRedacted').mockReturnValue(true);
+      expect(map(structuredClone(raw))).not.toBe(held);
+    } finally {
+      await decryption;
+    }
+  });
+
+  it('heals the SDK-owned event without consulting a reader with the same ID', () => {
+    const live = mapRawEvent(structuredClone(raw));
+    const { read, getOwnedEvents } = fixture(undefined, live);
+    expect(read({ ...raw, unsigned: { age: 20 } })).toBe(live);
+    expect(live.getUnsigned().age).toBe(20);
+    expect(getOwnedEvents).not.toHaveBeenCalled();
+  });
+});
 
 describe('eventRepository same-id revision merge', () => {
   it('upgrades an SDK-owned event from a newer cached same-sender replacement', () => {

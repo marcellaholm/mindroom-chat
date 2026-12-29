@@ -9,6 +9,7 @@ import {
   MatrixEvent,
   type Room,
 } from 'matrix-js-sdk';
+import type { CryptoBackend } from 'matrix-js-sdk/lib/common-crypto/CryptoBackend';
 import {
   compactThreadEventsInCache,
   getRoomCursorAnchor,
@@ -48,6 +49,7 @@ import {
 } from '../../matrix/protocol/threadSummary';
 import { getSerializedRelationEvent, isSameSenderEditEvent } from '../../matrix/editEvent';
 import { findPlacedEvent, getLatestEdit } from '../../matrix/room';
+import { getAppliedEdit } from '../../matrix/protocol/untrustedContent';
 import { isThreadOnlyRoomActivity } from '../threads/threadRenderUtils';
 import {
   buildThreadReplyCountMap,
@@ -125,6 +127,72 @@ export {
   type CachedRoomEventPage,
 } from './db';
 
+type ReaderEvents = {
+  getOwnedEvents: () => readonly MatrixEvent[] | undefined;
+  onReuse?: (event: MatrixEvent) => void;
+};
+
+const isWireRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' &&
+  value !== null &&
+  (Array.isArray(value) ||
+    Object.getPrototypeOf(value) === Object.prototype ||
+    Object.getPrototypeOf(value) === null);
+
+const sameReaderWire = (held: Partial<IEvent>, incoming: Partial<IEvent>): boolean => {
+  // Compare only bounded, plain JSON. A strange wire shape is a cache miss, not an error.
+  let remaining = 512;
+  const equal = (left: unknown, right: unknown, depth: number, omit?: string): boolean => {
+    if (--remaining < 0 || depth > 12) return false;
+    if (!isWireRecord(left) || !isWireRecord(right)) {
+      return (
+        left === right &&
+        (left === null ||
+          typeof left === 'string' ||
+          typeof left === 'boolean' ||
+          (typeof left === 'number' && Number.isFinite(left)))
+      );
+    }
+    if (Array.isArray(left) !== Array.isArray(right)) return false;
+    if (Array.isArray(left) && Array.isArray(right) && left.length !== right.length) return false;
+    const keys = Object.keys(left).filter((key) => key !== omit);
+    return (
+      keys.length <= remaining &&
+      keys.length === Object.keys(right).filter((key) => key !== omit).length &&
+      keys.every((key) => Object.hasOwn(right, key) && equal(left[key], right[key], depth + 1))
+    );
+  };
+  const { unsigned: heldUnsigned = {} } = held;
+  const { unsigned: incomingUnsigned = {} } = incoming;
+  return (
+    isWireRecord(heldUnsigned) &&
+    !Array.isArray(heldUnsigned) &&
+    isWireRecord(incomingUnsigned) &&
+    !Array.isArray(incomingUnsigned) &&
+    equal(held, incoming, 0, 'unsigned') &&
+    equal(heldUnsigned, incomingUnsigned, 0, 'age')
+  );
+};
+
+const isReusableEncryptedWire = (raw: Partial<IEvent>, roomId: string): boolean => {
+  const relation = raw.content?.['m.relates_to'];
+  return (
+    raw.type === 'm.room.encrypted' &&
+    raw.room_id === roomId &&
+    typeof raw.sender === 'string' &&
+    Number.isFinite(raw.origin_server_ts) &&
+    raw.state_key === undefined &&
+    raw.redacts === undefined &&
+    raw.txn_id === undefined &&
+    raw.unsigned?.transaction_id === undefined &&
+    raw.unsigned?.redacted_because === undefined &&
+    raw.unsigned?.['m.relations']?.[RelationType.Replace] === undefined &&
+    (relation === undefined || relation?.rel_type === RelationType.Thread) &&
+    typeof raw.content?.ciphertext === 'string' &&
+    typeof raw.content.session_id === 'string'
+  );
+};
+
 export {
   deleteThreadEventFromCacheByEventId,
   deleteThreadEventsFromCache,
@@ -156,26 +224,74 @@ export {
  * the SDK's relation cleanup (Relations listens for BeforeRedaction), which
  * is what removes a stale reaction chip.
  */
-export const createPreferLiveEventMapper =
-  (
-    room: Room,
-    mapEvent: (rawEvent: Partial<IEvent>) => MatrixEvent
-  ): ((rawEvent: Partial<IEvent>) => MatrixEvent) =>
-  (rawEvent) => {
+export const createPreferLiveEventMapper = (
+  room: Room,
+  mapEvent: (rawEvent: Partial<IEvent>) => MatrixEvent,
+  reader?: ReaderEvents
+): ((rawEvent: Partial<IEvent>) => MatrixEvent) => {
+  let byId: Map<string, MatrixEvent> | undefined;
+  return (rawEvent) => {
     const eventId = typeof rawEvent.event_id === 'string' ? rawEvent.event_id : undefined;
     const liveEvent = eventId ? room.findEventById(eventId) : undefined;
-    if (!liveEvent) {
-      const mappedEvent = mapEvent(rawEvent);
-      const redactedBecause = rawEvent.unsigned?.redacted_because;
-      if (redactedBecause) {
-        // Mapping a historical observation must not give a reply or redaction a timeline position.
-        mappedEvent.makeRedacted(mapEventDetached(room, mapEvent, redactedBecause), room, false);
-      }
-      return mappedEvent;
-    }
+    if (liveEvent) return mergeSameIdEventRevision({ liveEvent, rawEvent, mapEvent, room });
 
-    return mergeSameIdEventRevision({ liveEvent, rawEvent, mapEvent, room });
+    // A failed SDK decryption is pending by object identity. Borrow only an existing reader's
+    // exact encrypted revision, not another observation that happens to have the same ID.
+    if (reader && eventId?.startsWith('$') && isReusableEncryptedWire(rawEvent, room.roomId)) {
+      if (!byId) {
+        byId = new Map();
+        for (const event of reader.getOwnedEvents() ?? []) {
+          const id = event.getId();
+          if (id && event.isEncrypted()) byId.set(id, event);
+        }
+      }
+      const held = byId.get(eventId);
+      if (
+        held &&
+        !held.status &&
+        !held.isRedacted() &&
+        !room.redactedBundledEdits?.has(eventId) &&
+        !getAppliedEdit(held) &&
+        isReusableEncryptedWire(held.event, room.roomId) &&
+        sameReaderWire(held.event, rawEvent)
+      ) {
+        reader.onReuse?.(held);
+        return held;
+      }
+    }
+    const mappedEvent = mapEvent(rawEvent);
+    const redactedBecause = rawEvent.unsigned?.redacted_because;
+    if (redactedBecause) {
+      // Mapping a historical observation must not give a reply or redaction a timeline position.
+      mappedEvent.makeRedacted(mapEventDetached(room, mapEvent, redactedBecause), room, false);
+    }
+    return mappedEvent;
   };
+};
+
+export const createThreadSeedEventMapper = (
+  mx: MatrixClient,
+  room: Room,
+  threadId: string,
+  { decrypt = true } = {}
+) => {
+  // Capture the seed the open has shown: SDK refresh can replace it before IDB reads.
+  // Network readers create their mapper after the response so they can see a newly loaded seed.
+  const seed = getThreadOpenSeedSnapshot(room, threadId);
+  return createPreferLiveEventMapper(room, mx.getEventMapper({ decrypt }), {
+    getOwnedEvents: () => seed,
+    onReuse: (event) => {
+      if (decrypt && event.shouldAttemptDecryption()) {
+        void mx.decryptEventIfNeeded(event).catch(() => undefined);
+      } else if (event.isDecryptionFailure() && !event.isBeingDecrypted()) {
+        // decryptEventIfNeeded can await but not start a failed attempt. Retry the borrowed
+        // instance rather than enqueue a different object for the key or backup retry.
+        const crypto = mx.getCrypto?.() as unknown as CryptoBackend | undefined;
+        if (crypto) void event.attemptDecryption(crypto, { isRetry: true }).catch(() => undefined);
+      }
+    },
+  });
+};
 
 type SaveThreadEventsToCache = (
   ...args: Parameters<typeof saveThreadEventsToCacheCommitted>

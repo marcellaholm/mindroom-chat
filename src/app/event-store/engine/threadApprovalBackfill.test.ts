@@ -7,11 +7,14 @@ import {
   Room,
   type IEvent,
 } from 'matrix-js-sdk';
-import type { CryptoBackend } from 'matrix-js-sdk/lib/common-crypto/CryptoBackend';
+import { DecryptionError, type CryptoBackend } from 'matrix-js-sdk/lib/common-crypto/CryptoBackend';
+import { DecryptionFailureCode } from 'matrix-js-sdk/lib/crypto-api';
 import { describe, expect, it, vi } from 'vitest';
 import { createBackfillScheduler } from './backfillScheduler';
 import { enqueueThreadApprovalBackfill } from './threadApprovalBackfill';
 import { collectThreadApprovals } from '../../matrix/protocol/threadApprovalModel';
+import { deferred } from '../../threads/open/test-utils/deferred';
+import { saveThreadOpenSeedSnapshot } from '../cache/threadOpenSeedCache';
 
 const roomId = '!room:example.org';
 const threadId = '$thread';
@@ -285,6 +288,59 @@ describe('thread approval backfill', () => {
     expect(decrypt).toHaveBeenCalledWith(result.events[0]);
     expect(result.repairedEventIds).toEqual([]);
   });
+
+  it('discovers and retries the reply seeded while its request was in flight', async () => {
+    const { mx, room, scheduler } = setup();
+    vi.spyOn(room, 'hasEncryptionStateEvent').mockReturnValue(true);
+    const card = cardOf(original.type);
+    const wire = {
+      ...card,
+      type: 'm.room.encrypted',
+      content: {
+        ciphertext: 'waiting for keys',
+        session_id: 'fixture session',
+        'm.relates_to': card.content['m.relates_to'],
+      },
+    };
+    const reply = new MatrixEvent(structuredClone(wire));
+    const decryptEvent = vi
+      .fn<CryptoBackend['decryptEvent']>()
+      .mockRejectedValueOnce(
+        new DecryptionError(DecryptionFailureCode.MEGOLM_UNKNOWN_INBOUND_SESSION_ID, 'No key')
+      )
+      .mockResolvedValue({ clearEvent: card });
+    const crypto = { decryptEvent } as unknown as CryptoBackend;
+    vi.spyOn(mx, 'getCrypto').mockReturnValue(crypto);
+    vi.spyOn(mx, 'decryptEventIfNeeded').mockImplementation(async (event) => {
+      if (event.shouldAttemptDecryption()) await event.attemptDecryption(crypto);
+      else await event.getDecryptionPromise();
+    });
+    await reply.attemptDecryption(crypto);
+    expect(reply.isDecryptionFailure()).toBe(true);
+
+    const page = deferred<{ chunk: IEvent[] }>();
+    const fetch = vi
+      .spyOn(mx, 'fetchRelations')
+      .mockImplementation(async (_room, _target, relation) =>
+        relation === RelationType.Thread ? page.promise : { chunk: [] }
+      );
+    const job = enqueueThreadApprovalBackfill(mx, scheduler, roomId, threadId);
+    try {
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+      saveThreadOpenSeedSnapshot(room, threadId, [reply]);
+      page.resolve({ chunk: [wire] });
+      const result = await job;
+      expect(result.error).toBeUndefined();
+      expect(result.events).toHaveLength(1);
+      expect(result.events[0] === reply).toBe(true);
+      expect(result.repairedEventIds).toEqual([original.event_id]);
+      expect(decryptEvent).toHaveBeenCalledTimes(2);
+      expect(decryptEvent.mock.calls.every(([event]) => event === reply)).toBe(true);
+    } finally {
+      page.resolve({ chunk: [] });
+    }
+  });
+
   it('returns partial history with an error and never loops on repeated pagination tokens', async () => {
     const { mx, room, scheduler } = setup();
     vi.spyOn(room, 'hasEncryptionStateEvent').mockReturnValue(true);
