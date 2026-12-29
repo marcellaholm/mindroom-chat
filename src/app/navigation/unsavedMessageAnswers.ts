@@ -8,7 +8,7 @@ import {
   useLayoutEffect,
 } from 'react';
 import { usePassivePeek } from '../lib/hooks/usePaneCollapsed';
-import { destinationNoticeAtom } from './destinationContext';
+import { destinationNoticeAtom } from './destinationNotice';
 
 export type UnsavedWorkKind = 'transient' | 'automatic';
 export const ROOM_TIMELINE_BESIDE_THREAD = Symbol('room timeline beside a thread');

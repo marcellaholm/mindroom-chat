@@ -1,5 +1,8 @@
 import {
-  destinationNoticeAtom,
+  blockTransientDeparture,
+  openLocalRoomAction,
+  useLocalRoomActionHandoff,
+  type LocalRoomAction,
   pendingRoomDestinationAtom,
   type PendingRoomDestination,
   useDestinationNavigator,
@@ -35,6 +38,7 @@ import { useInert } from '../lib/hooks/useInert';
 import { canvasesEnabled } from '../config/canvases';
 import { useClientConfig } from '../config/useClientConfig';
 import { useRoomNavigate } from '../navigation/useRoomNavigate';
+import type { ViewedPlace } from '../navigation/viewedPlace';
 import { useSetting } from '../preferences/useSetting';
 import { settingsAtom } from '../preferences/settings';
 import { desktopAccessModalAtom } from '../navigation/desktopAccessModal';
@@ -100,7 +104,6 @@ import { useRoomComputer } from '../computer/useRoomComputer';
 import { RoomCanvasPanel } from '../canvas/RoomCanvasPanel';
 import {
   UnsavedPanelContext,
-  hasTransientWork,
   useAllowKeptThreadReplacement,
   useUnsavedAnswers,
 } from '../navigation/unsavedMessageAnswers';
@@ -149,7 +152,6 @@ import {
 import { subagentsPanelAtom, useSubagentsPanel } from '../navigation/subagentsPanel';
 import { SubagentsPanelPart } from '../subagents/SubagentsPanelPart';
 import {
-  closeConversationPanel,
   conversationKey,
   moveConversationPanel,
   useConversationPanel,
@@ -267,7 +269,7 @@ const useRoomRoute = () => {
     focusEventInRoom: search.get('focusEvent') === '1',
     search,
     entryKey: location.key,
-    entryPushed: useNavigationType() === NavigationType.Push,
+    navigationType: useNavigationType(),
     entryReturned: isReturnToRoom(location.state),
     entryRoomDestination: visit?.kind === 'room',
     visitId: visit?.visitId,
@@ -301,7 +303,7 @@ function RoomContent() {
     focusEventInRoom,
     search,
     entryKey,
-    entryPushed,
+    navigationType,
     entryReturned,
     entryRoomDestination,
     visitId,
@@ -375,9 +377,9 @@ function RoomContent() {
   }, [entryRoomDestination, setViewMode, threadLinkInFullView]);
   // The URL may name a reply; panels and agent requests belong to the thread's root.
   const threadId = useThreadRootEvent(room, routedThreadId);
-  const { navigatePath, navigateRoom, navigateRoomThread } = useRoomNavigate({
-    currentThreadId: threadId,
-  });
+  const roomNavigation = useRoomNavigate({ currentThreadId: threadId });
+  const { navigatePath, navigateRoom, navigateRoomThread } = roomNavigation;
+  const handoffLocalAction = useLocalRoomActionHandoff(roomNavigation);
   const handleExitCrossRoomFork = useCallback(() => {
     const exitTarget = getRoomThreadExitTargetFromHistoryState(window.history.state);
     if (exitTarget && exitTarget.roomId === roomId && exitTarget.exitPath && navigatePath) {
@@ -439,17 +441,15 @@ function RoomContent() {
     if (canGiveMacAccess) setDesktopAccessModal({ roomId });
   }, [canGiveMacAccess, roomId, setDesktopAccessModal]);
 
-  const overviewOrigin = useSecondThreadOrigin(client, roomId, threadId);
   const panePaused = usePanePaused();
   const main = threadId && !isForkDraft ? { roomId, rootId: threadId } : undefined;
+  const overviewOrigin = useSecondThreadOrigin(client, roomId, threadId);
   const second = useSecondThread({
     mx: client,
-    scope: overviewOrigin ?? { kind: 'room', roomId },
     main,
-    preserveMainPick: entryRoomDestination,
     locationKey: entryKey,
+    onMoveArrival: showMovedSecond,
     enabled: !mobile && !panePaused,
-    retainDrafts: !panePaused,
   });
   const { thread: kept, room: secondRoom, close: closeSecond } = second;
   const secondFits = useSecondThreadFits();
@@ -526,27 +526,27 @@ function RoomContent() {
   const pluginActions = usePluginHeaderActions(registeredPlugins, pluginClientConfig);
   const closeCall = () => setCallOpen(false);
   const membersOverPage = useMembersOverlay() || mobile;
-  const [membersOverride, setMembersOverride] = useViewScopedState<boolean | undefined>(
+  const [membersOverride, setMembersOverride] = useViewScopedState<PanelMode | false | undefined>(
     `${routedConversation}\n${visitId ?? entryKey}`,
     () => undefined
   );
   // Incoming opens and evictions only affect this visit. An overlay always uses the shared
   // drawer state, so navigation, Skip to Content and dictation can still dismiss it.
   const setMembers = (open: boolean, mode?: PanelMode) => {
-    if (mode === 'presentation') {
-      if (!membersOverPage && !isPhoneMembersViewport()) {
-        setMembersOverride(open);
-        return;
-      }
-    } else setMembersOverride(undefined);
+    if (!membersOverPage && !isPhoneMembersViewport()) {
+      setMembersOverride(open ? (mode ?? 'local') : mode === 'presentation' ? false : undefined);
+      if (mode === 'presentation') return;
+    } else if (mode !== 'presentation' || membersOverride) setMembersOverride(undefined);
     setMembersOpen(open);
   };
   const dismissMembers = () =>
-    setMembers(false, membersOverride === true && !membersOverPage ? 'presentation' : 'local');
-  // Inherited picks take precedence only over saved Members, not a requested presentation.
+    setMembers(false, membersOverride === 'presentation' ? 'presentation' : 'local');
+  // A saved drawer yields to the pin, but an explicit opening can cover it for this visit.
   const membersShown = membersOverPage
     ? membersOpen
-    : (membersOverride ?? (membersOpen && !(overviewOrigin && kept)));
+    : membersOverride !== undefined
+      ? !!membersOverride
+      : membersOpen && !kept;
   const savedPluginPanel = useMemo<ConversationPanel | undefined>(() => {
     const choice = readRememberedPanel(ownUserId, conversation, routedConversation);
     return choice && { ...choice, kind: 'plugin' };
@@ -573,8 +573,11 @@ function RoomContent() {
     now.current.pluginPanel = undefined;
     closePluginPanel();
   };
+  const ownsPanelVisit = (pending: PendingRoomDestination) =>
+    !pending.visitId || (pending.visitId === visitId && navigationType !== NavigationType.Pop);
   const matchPanelRequest = (pending: PendingRoomDestination | undefined) => {
     if (pending?.roomId !== roomId || !('id' in pending)) return undefined;
+    if (!ownsPanelVisit(pending)) return undefined;
     const { id, threadId: target } = pending;
     const run = typeof pending.request === 'string' ? pending.request : undefined;
     const job = id === 'subagents' || (id === 'workflow' && !!run);
@@ -588,6 +591,12 @@ function RoomContent() {
         (job || pluginPanels.some((candidate) => candidate.id === id)) &&
         (atTarget || (job && viewMode === 'classic')),
     };
+  };
+  const openLocalAction = (action: LocalRoomAction) => {
+    if (action.roomId !== roomId || !isHere()) return;
+    if (action.id === 'triggers' || matchPanelRequest(action)?.showHere)
+      openLocalRoomAction(store, action);
+    else handoffLocalAction(action, 'in-place');
   };
   const panelHandoff = matchPanelRequest(store.get(pendingRoomDestinationAtom))?.showHere;
 
@@ -874,7 +883,7 @@ function RoomContent() {
       open: membersShown,
       close: (mode) => setMembers(false, mode),
       show: (mode) => request('members', () => setMembers(true, mode), mode),
-      yieldsTo: overviewOrigin ? ['call', 'transcript', 'thread'] : ['call', 'transcript'],
+      yieldsTo: ['call', 'transcript', 'thread'],
       covers: false,
       render: () => (
         <ResizableMembersPanel onClose={dismissMembers}>
@@ -888,10 +897,8 @@ function RoomContent() {
       id: 'thread',
       destination: { excluded: 'ephemeral' },
       open: !!kept,
-      // Other panels show ahead of the second thread without closing its saved pick.
-      close: (mode) => {
-        if (mode !== 'presentation') closeSecond();
-      },
+      // Arbitration may hide the pin, but only its own Close can dismiss it.
+      close: () => undefined,
       covers: false,
       render: () =>
         kept &&
@@ -905,7 +912,7 @@ function RoomContent() {
                 <SecondThreadPanel
                   room={secondRoom}
                   threadId={kept.rootId}
-                  showRoomName={!!overviewOrigin || kept.roomId !== roomId}
+                  openInHost={kept.roomId === roomId ? openLocalAction : undefined}
                   onExpand={navigateKept}
                   onSwap={swapThreads}
                   autoFocus={second.focus}
@@ -982,10 +989,8 @@ function RoomContent() {
       payload
     );
   const clearMembersForSecond = useLatestRef(() => {
-    // In an overview, the Members entry yields to the thread without saving a close.
-    if (!overviewOrigin) return;
     if (membersOverPage && membersOpen) setMembersOpen(false);
-    else if (membersOverride === true) setMembersOverride(undefined);
+    else if (membersOverride) setMembersOverride(undefined);
   });
   const requestSecond = useCallback(
     (id: string, show: () => void) =>
@@ -995,33 +1000,37 @@ function RoomContent() {
       }),
     [clearMembersForSecond, request]
   );
+  function showMovedSecond(to: ViewedPlace) {
+    if (
+      to.roomId === roomId &&
+      (to.threadId === routedThreadId || (threadId !== undefined && to.threadId === threadId))
+    )
+      requestSecond('thread', () => undefined);
+  }
   const secondThread = useSecondThreadControl(second, roomId, requestSecond);
   const liveMain = main && routeReady && second.canMove(main) ? main : undefined;
+  const blockThreadMove = () =>
+    blockTransientDeparture(store, unsavedWork, { clearStaleNotice: true });
   const promoteKept = (swapFrom?: typeof liveMain) => {
-    if (!kept || !second.allows(kept)) return;
+    if (!kept || !second.allows(kept) || blockThreadMove()) return;
     if (swapFrom) {
-      if (!second.move(swapFrom)) return;
-      closeConversationPanel(store, ownUserId, conversationKey(kept.roomId, kept.rootId));
+      if (!second.move(swapFrom, { roomId: kept.roomId, threadId: kept.rootId })) return;
     } else saveThreadReadingPlace(client, store, kept);
     navigateRoomThread(kept.roomId, kept.rootId, undefined, {
       replace: !!threadId || isForkDraft,
       preserveOverviewOrigin: true,
       preserveRoomOrigin: true,
+      promoteKeptThread: true,
     });
   };
   const navigateKept = () => promoteKept();
   const swapThreads = liveMain && kept ? () => promoteKept(liveMain) : undefined;
   const keepMain: RoomViewProps['onKeepThread'] =
-    liveMain && !kept
+    liveMain && !second.occupied
       ? (exit, target) => {
-          if (!second.canMove(liveMain)) return;
-          request('thread', () => {
-            if (!second.move(liveMain)) return;
-            // Another room's second column cannot show this thread, so its panel stays.
-            if (target.roomId === roomId)
-              closeConversationPanel(store, ownUserId, conversationKey(roomId, target.threadId));
-            exit();
-          });
+          if (blockThreadMove() || !second.move(liveMain, target.roomId ? target : undefined))
+            return;
+          exit();
         }
       : undefined;
   const secondSurface = shown?.id === 'thread';
@@ -1122,10 +1131,13 @@ function RoomContent() {
   const takePanelRequest = useLatestRef((arrival: boolean) => {
     if (!isHere()) return;
     const pending = store.get(pendingRoomDestinationAtom);
-    if (!pending || !('id' in pending)) return;
+    if (!pending || !('id' in pending) || !ownsPanelVisit(pending)) return;
     const match = matchPanelRequest(pending);
     const { id, mode, request: payload, threadId: target } = pending;
-    if (match?.showHere) {
+    if (pending.visitId && id === 'triggers' && match?.atTarget) {
+      store.set(pendingRoomDestinationAtom, undefined);
+      openLocalRoomAction(store, { id, roomId, request: match.run });
+    } else if (match?.showHere) {
       store.set(pendingRoomDestinationAtom, undefined);
       const { run } = match;
       if (id === 'workflow' && run)
@@ -1148,7 +1160,7 @@ function RoomContent() {
       }
     } else if (arrival || match?.atTarget) store.set(pendingRoomDestinationAtom, undefined);
     // SDK navigation already moved the route; only job requests need navigation here.
-    else if (match?.job && target !== undefined) {
+    else if (!pending.visitId && match?.job && target !== undefined) {
       if (target === null) navigateRoom(roomId);
       else navigateRoomThread(roomId, target);
     }
@@ -1336,11 +1348,10 @@ function RoomContent() {
     },
     [navigateRoom, navigateRoomThread, roomId]
   );
-  const blockDeparture = useCallback(() => {
-    if (!hasTransientWork(store.get(unsavedWork))) return false;
-    store.set(destinationNoticeAtom, 'unfinishedWork');
-    return true;
-  }, [store, unsavedWork]);
+  const blockDeparture = useCallback(
+    () => blockTransientDeparture(store, unsavedWork),
+    [store, unsavedWork]
+  );
 
   // With canvases off, a canvas asks for a text version in its thread's draft, never over work.
   const textRequest = useMemo(() => {
@@ -1730,7 +1741,7 @@ function RoomContent() {
                     onExitCrossRoomFork={crossRoomFork ? handleExitCrossRoomFork : undefined}
                     focusEventInRoom={focusEventInRoom}
                     entryKey={entryKey}
-                    entryPushed={entryPushed}
+                    entryPushed={navigationType === NavigationType.Push}
                     entryReturned={entryReturned}
                     hasMindroomAgents={hasMindroomAgents}
                     isAgentDm={isAgentDm}
