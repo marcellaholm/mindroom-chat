@@ -167,12 +167,11 @@ function AndroidCallServiceSync() {
     const sync = (force = false) => {
       if (disposed) return;
       const state = call.getState();
-      if (!isLiveCallPhase(state.phase)) {
+      // Leave starts before the phase changes, including when the page goes away.
+      if (call.stopped || !isLiveCallPhase(state.phase)) {
         stopService();
         return;
       }
-      // Hangup clears the media before the phase changes. Do not retry while leaving.
-      if (call.stopped) return;
       const attemptKey = `${state.phase}:${state.microphone ? 1 : 0}:${state.microphoneTrack ? 1 : 0}`;
       if (!force && attemptKey === lastAttemptKey) return;
       if (starting) {

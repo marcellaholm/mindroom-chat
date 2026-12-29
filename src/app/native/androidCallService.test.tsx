@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { Provider, createStore } from 'jotai';
+import { MemoryRouter } from 'react-router-dom';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Capacitor } from '@capacitor/core';
 import { activeCallAtom, type ActiveCall } from '../calls/callStore';
 import type { CallPhase } from '../calls/RoomCall';
-import { AndroidCallServiceFeature } from '../calls/CallFeatures';
+import { AndroidCallServiceFeature, CallFeatures } from '../calls/CallFeatures';
 import {
   isAndroidCallServiceAvailable,
   startAndroidCallService,
@@ -46,11 +47,21 @@ vi.mock('@capacitor/app', () => ({
   },
 }));
 
-vi.mock('../matrix/hooks/useMatrixClient', () => ({
-  useMatrixClient: () => ({
+vi.mock('../matrix/hooks/useMatrixClient', () => {
+  const client = {
     getRoom: (roomId: string) => pluginMocks.rooms.get(roomId) ?? null,
-  }),
-}));
+    getDeviceId: () => 'TABDEVICE',
+    getSafeUserId: () => '@me:example',
+    getSyncState: () => null,
+    on: () => undefined,
+    off: () => undefined,
+  };
+  return { useMatrixClient: () => client };
+});
+vi.mock('../calls/IncomingCalls', () => ({ IncomingCalls: () => null }));
+vi.mock('../calls/transcription/CallTranscription', () => ({ CallTranscription: () => null }));
+vi.mock('../calls/transcription/AgentCallTranscript', () => ({ AgentCallTranscript: () => null }));
+vi.mock('../calls/window/CallWindowHost', () => ({ CallWindowHost: () => null }));
 
 const enableAndroidPlugin = () => {
   vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
@@ -316,6 +327,60 @@ describe('androidCallService', () => {
     expect(pluginMocks.stop).toHaveBeenCalledTimes(1);
   });
 
+  it('stops a held start on pagehide without waiting for membership withdrawal', async () => {
+    enableAndroidPlugin();
+    const finishStart = holdNextStart();
+    let finishLeave!: () => void;
+    const withdrawal = new Promise<void>((resolve) => {
+      finishLeave = resolve;
+    });
+    const call = createFakeCall('!room:example', 'Standup', {
+      phase: 'connected',
+      microphone: false,
+    });
+    const leave = vi.fn(async () => {
+      call.update({ leaving: true });
+      await withdrawal;
+      call.update({ phase: 'ended' });
+    });
+    Object.assign(call, { leave, getResumeInputs: () => ({ microphone: false, camera: false }) });
+    const store = createStore();
+    store.set(activeCallAtom, { kind: 'room', call } as unknown as ActiveCall);
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(
+        <Provider store={store}>
+          <MemoryRouter>
+            <CallFeatures />
+          </MemoryRouter>
+        </Provider>
+      );
+    });
+    try {
+      expect(pluginMocks.start).toHaveBeenCalledOnce();
+      act(() => {
+        window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }));
+      });
+      expect(leave).toHaveBeenCalledOnce();
+      expect(call.stopped).toBe(true);
+      expect(call.getState().phase).toBe('connected');
+      expect(pluginMocks.stop).toHaveBeenCalledOnce();
+
+      await act(async () => finishStart({ active: true }));
+      expect(call.getState().phase).toBe('connected');
+      expect(pluginMocks.stop).toHaveBeenCalledOnce();
+      await act(async () => finishLeave());
+      expect(call.getState().phase).toBe('ended');
+      expect(pluginMocks.start).toHaveBeenCalledOnce();
+      expect(pluginMocks.stop).toHaveBeenCalledOnce();
+    } finally {
+      act(() => renderer.unmount());
+      sessionStorage.clear();
+    }
+    expect(pluginMocks.stop).toHaveBeenCalledOnce();
+  });
+
   it.each(['during leave', 'after leave', 'after unmount'])(
     'drops a queued refresh and stops once when the reply arrives %s',
     async (reply) => {
@@ -328,10 +393,10 @@ describe('androidCallService', () => {
       const duringLeave = reply === 'during leave';
       if (reply === 'after unmount') act(() => renderer.unmount());
       else await act(async () => call.update(duringLeave ? { leaving: true } : { phase: 'ended' }));
-      expect(pluginMocks.stop).toHaveBeenCalledTimes(duringLeave ? 0 : 1);
+      expect(pluginMocks.stop).toHaveBeenCalledOnce();
       await act(async () => finishStart({ active: true }));
       expect(pluginMocks.start).toHaveBeenCalledTimes(2);
-      expect(pluginMocks.stop).toHaveBeenCalledTimes(duringLeave ? 0 : 1);
+      expect(pluginMocks.stop).toHaveBeenCalledOnce();
 
       if (duringLeave) await act(async () => call.update({ phase: 'ended' }));
       if (reply !== 'after unmount') act(() => renderer.unmount());
