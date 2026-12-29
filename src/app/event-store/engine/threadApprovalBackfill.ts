@@ -43,48 +43,43 @@ export const enqueueThreadApprovalBackfill = (
       let decryptionFailed = false;
       const room = mx.getRoom(roomId);
       if (!room) return { events: collected, repairedEventIds, error: 'unavailable' };
+      let roomReplaced = false;
+      const shouldStop = () => signal.aborted || (roomReplaced ||= mx.getRoom(roomId) !== room);
+      const stopped = { events: [], repairedEventIds: [] };
+      const requestOptions = { abortSignal: signal, localTimeoutMs: APPROVAL_REQUEST_TIMEOUT_MS };
       const mapEvent = createPreferLiveEventMapper(room, mx.getEventMapper({ decrypt: false }));
       const encrypted = room.hasEncryptionStateEvent();
       const fetchPages = async (
-        target: string,
-        relation: RelationType,
         eventType: string | null,
-        origin?: MatrixEvent
+        origin?: MatrixEvent,
+        mapSameRoom = mapEvent
       ) => {
-        const onePage = relation === RelationType.Thread && eventType === 'm.room.message';
-        const seed =
-          encrypted && relation === RelationType.Thread
-            ? createThreadDiscoverySeedEventMapper(mx, room, threadId)
-            : undefined;
-        const shouldStop = () => signal.aborted || (!!seed && mx.getRoom(roomId) !== room);
+        const target = origin?.getId() ?? threadId;
+        const relation = origin ? RelationType.Replace : RelationType.Thread;
+        const onePage = !origin && eventType === 'm.room.message';
         let from: string | undefined;
         const seen = new Set<string>();
         do {
           if (shouldStop()) return;
-          seed?.observe();
           const page = await mx.fetchRelations(roomId, target, relation, eventType, {
             dir: Direction.Backward,
             limit: 100,
-            abortSignal: signal,
-            localTimeoutMs: APPROVAL_REQUEST_TIMEOUT_MS,
+            ...requestOptions,
             ...(from ? { from } : {}),
           });
           if (shouldStop()) return;
-          seed?.observe();
           const mapped = page.chunk
             .filter((raw) => !onePage || isToolApprovalContent(raw.type, raw.content ?? {}))
             .map((raw) => {
               const map =
-                seed && (raw.room_id === undefined || raw.room_id === roomId)
-                  ? seed.mapEvent
-                  : mapEvent;
+                raw.room_id === undefined || raw.room_id === roomId ? mapSameRoom : mapEvent;
               return map({ ...raw, room_id: roomId });
             });
           const decryptions = await Promise.allSettled(
             mapped.map((event) => mx.decryptEventIfNeeded(event))
           );
-          decryptionFailed ||= decryptions.some((result) => result.status === 'rejected');
           if (shouldStop()) return;
+          decryptionFailed ||= decryptions.some((result) => result.status === 'rejected');
           // Keep unavailable ciphertext: the provider owns late-key subscriptions.
           const relevant = mapped.filter((event) => {
             if (
@@ -107,19 +102,31 @@ export const enqueueThreadApprovalBackfill = (
         } while (from);
       };
       const discover = async () => {
-        if (encrypted) return fetchPages(threadId, RelationType.Thread, null);
+        if (encrypted) {
+          const seed = createThreadDiscoverySeedEventMapper(mx, room, threadId);
+          // Back must detach even if the mapper is still awaiting an SDK decryption.
+          signal.addEventListener('abort', seed.unsubscribe, { once: true });
+          try {
+            await fetchPages(null, undefined, seed.mapEvent);
+          } finally {
+            signal.removeEventListener('abort', seed.unsubscribe);
+            seed.unsubscribe();
+          }
+          return;
+        }
         // New-format cards older than the newest 100 replies join the dock once their part loads.
         const results = await Promise.allSettled([
-          fetchPages(threadId, RelationType.Thread, MINDROOM_TOOL_APPROVAL_EVENT),
-          fetchPages(threadId, RelationType.Thread, 'm.room.message'),
+          fetchPages(MINDROOM_TOOL_APPROVAL_EVENT),
+          fetchPages('m.room.message'),
         ]);
         for (const result of results) if (result.status === 'rejected') throw result.reason;
       };
       try {
+        if (shouldStop()) return stopped;
         if (!repairOrigins) await discover();
+        if (shouldStop()) return stopped;
         const origins = repairOrigins ?? [...collected];
         for (const event of origins) {
-          if (signal.aborted) break;
           const id = event.getId();
           const content = event.getOriginalContent();
           if (
@@ -131,10 +138,13 @@ export const enqueueThreadApprovalBackfill = (
             continue;
           if (content.status === 'pending' || content.auto_approval) {
             const wireType = event.getWireType();
-            await fetchPages(id, RelationType.Replace, wireType, event);
+            await fetchPages(wireType, event);
+            if (shouldStop()) return stopped;
             // A decision can be encrypted even if its card predates room encryption.
-            if (encrypted && wireType !== 'm.room.encrypted')
-              await fetchPages(id, RelationType.Replace, 'm.room.encrypted', event);
+            if (encrypted && wireType !== 'm.room.encrypted') {
+              await fetchPages('m.room.encrypted', event);
+              if (shouldStop()) return stopped;
+            }
           }
           repairedEventIds.push(id);
         }
@@ -143,7 +153,7 @@ export const enqueueThreadApprovalBackfill = (
         const fetchedIds = new Set(collected.map((event) => event.getId()));
         const repairIds = repairOrigins && new Set(repairOrigins.map((event) => event.getId()));
         for (const retained of retainedEvents) {
-          if (signal.aborted || decryptionFailed) break;
+          if (decryptionFailed) break;
           const id = retained.getId();
           const relation = retained.getRelation();
           if (!id || fetchedIds.has(id) || retained.isRedacted() || retained.isRedaction())
@@ -153,9 +163,11 @@ export const enqueueThreadApprovalBackfill = (
             (relation?.rel_type !== RelationType.Replace || !repairIds.has(relation.event_id))
           )
             continue;
-          const refreshed = mapEvent({ ...(await mx.fetchRoomEvent(roomId, id)), room_id: roomId });
-          if (signal.aborted) break;
+          const raw = await mx.fetchRoomEvent(roomId, id, requestOptions);
+          if (shouldStop()) return stopped;
+          const refreshed = mapEvent({ ...raw, room_id: roomId });
           await mx.decryptEventIfNeeded(refreshed);
+          if (shouldStop()) return stopped;
           collected.push(refreshed);
         }
         return {
@@ -164,6 +176,7 @@ export const enqueueThreadApprovalBackfill = (
           ...(decryptionFailed ? { error: 'undecryptable' as const } : {}),
         };
       } catch (error) {
+        if (shouldStop()) return stopped;
         // Without a connection the history is not loaded yet rather than unloadable: the caller
         // asks again once the connection returns.
         if (error instanceof ConnectionError) throw error;

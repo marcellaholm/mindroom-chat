@@ -18,6 +18,7 @@ import {
   collectStateTargetEvents,
   createPreferLiveEventMapper,
   createThreadSeedEventMapper,
+  indexEncryptedReaderEvents,
   loadThreadCachedPaginationSnapshot,
   loadThreadCachedSnapshot,
   loadRoomCachedBackStateSnapshot,
@@ -108,7 +109,13 @@ describe('reader fallback for an encrypted wire revision', () => {
   const fixture = (held: MatrixEvent, live?: MatrixEvent) => {
     const room = { roomId: raw.room_id, findEventById: () => live } as unknown as Room;
     const map = vi.fn(mapRawEvent);
-    return { held, map, read: createPreferLiveEventMapper(room, map, { ownedEvents: [held] }) };
+    return {
+      held,
+      map,
+      read: createPreferLiveEventMapper(room, map, {
+        findOwnedEvent: indexEncryptedReaderEvents([held]),
+      }),
+    };
   };
 
   const failedFixture = async (wire: Partial<IEvent> = raw) => {

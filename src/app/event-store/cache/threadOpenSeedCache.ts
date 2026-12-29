@@ -17,9 +17,14 @@ type Seed = {
   events: readonly MatrixEvent[];
   measurement?: { capture: symbol; bodyUnits: number };
 };
+type SeedListener = (events: readonly MatrixEvent[] | undefined) => void;
 let threadOpenSeedSnapshots = new WeakMap<Room, Map<string, Seed>>();
+const seedListeners = new WeakMap<Room, Map<string, Set<SeedListener>>>();
 export const clearRoomThreadOpenSeedSnapshots = (room: Room): void => {
   threadOpenSeedSnapshots.delete(room);
+  seedListeners.get(room)?.forEach((listeners) => {
+    for (const listener of listeners) listener(undefined);
+  });
 };
 
 /** Count the cached event slots for these rooms, without creating or copying any seeds. */
@@ -63,44 +68,60 @@ export const peekThreadOpenSeedSnapshot = (
 export const getThreadOpenSeedSnapshot = (room: Room, threadId: string): MatrixEvent[] =>
   peekThreadOpenSeedSnapshot(room, threadId)?.slice() ?? [];
 
-/** Observe seeds before and after requests without retaining stores or superseded snapshots. */
+const subscribeToThreadOpenSeed = (room: Room, threadId: string, listener: SeedListener) => {
+  let byThread = seedListeners.get(room);
+  if (!byThread) seedListeners.set(room, (byThread = new Map()));
+  let listeners = byThread.get(threadId);
+  if (!listeners) byThread.set(threadId, (listeners = new Set()));
+  listeners.add(listener);
+  listener(peekThreadOpenSeedSnapshot(room, threadId));
+  return () => {
+    const current = seedListeners.get(room);
+    const active = current?.get(threadId);
+    if (!current || !active?.delete(listener)) return;
+    if (active.size === 0) current.delete(threadId);
+    if (current.size === 0) seedListeners.delete(room);
+  };
+};
+
+/** Track pending candidates while discovery runs, including seeds replaced within one request. */
 export const createThreadOpenSeedPendingLookup = (
   room: Room,
   threadId: string,
-  canReuse: (event: MatrixEvent, id: string) => boolean
+  canReuse: (room: Room, event: MatrixEvent, id: string) => boolean
 ) => {
-  let scope: WeakRef<Map<string, Seed>> | undefined;
-  let last: WeakRef<readonly MatrixEvent[]> | undefined;
-  const pending = new Map<string, MatrixEvent>();
-  const redacted = new Set<string>();
-  const observe = () => {
-    const store = threadOpenSeedSnapshots.get(room);
-    if (!store || scope?.deref() !== store) {
-      // Reset even if the room was cleared and reseeded before the response.
-      scope = store && new WeakRef(store);
-      last = undefined;
+  const pending = new Map<string, MatrixEvent | null>();
+  const unsubscribe = subscribeToThreadOpenSeed(room, threadId, (events) => {
+    if (!events) {
       pending.clear();
-      redacted.clear();
+      return;
     }
-    const events = store?.get(threadId)?.events;
-    if (!events || last?.deref() === events) return;
-    last = new WeakRef(events);
-
-    // SDK refresh may narrow the seed. An omission is not evidence against a pending reply.
-    const seen = new Set<string>();
-    for (const event of events) {
-      const id = event.getId();
-      if (!id) continue;
-      if (seen.has(id) || redacted.has(id) || !canReuse(event, id)) pending.delete(id);
-      else pending.set(id, event);
-      seen.add(id);
+    try {
+      // Explicit redaction is sticky until clear, even if a later seed republishes the ciphertext.
+      for (const id of collectExplicitRedactedEventIds(events.map((event) => event.event))) {
+        pending.set(id, null);
+      }
+      // Narrowing alone is not evidence against a pending reply; rows present in the seed are.
+      const seen = new Set<string>();
+      for (const event of events) {
+        const id = event.getId();
+        if (!id || pending.get(id) === null) continue;
+        if (seen.has(id) || !canReuse(room, event, id)) pending.delete(id);
+        else pending.set(id, event);
+        seen.add(id);
+      }
+    } catch {
+      // Borrowing is optional and must not break the seed writer or forget known tombstones.
+      for (const [id, candidate] of pending) if (candidate !== null) pending.delete(id);
     }
-    for (const id of collectExplicitRedactedEventIds(events.map((event) => event.event))) {
-      redacted.add(id);
-      pending.delete(id);
-    }
+  });
+  return {
+    find: (id: string) => pending.get(id) ?? undefined,
+    unsubscribe: () => {
+      unsubscribe();
+      pending.clear();
+    },
   };
-  return { observe, find: (id: string) => pending.get(id) };
 };
 
 const bodySize = (event: MatrixEvent): number => {
@@ -160,7 +181,10 @@ export const saveThreadOpenSeedSnapshot = (
     isDeepTraceRecording() && isNativeIOSDiagnosticsAvailable()
       ? getNativeResourceCapture()
       : undefined;
-  getRoomThreadOpenSeedStore(room).set(threadId, buildSeed(room, events, capture));
+  const seed = buildSeed(room, events, capture);
+  getRoomThreadOpenSeedStore(room).set(threadId, seed);
+  const listeners = seedListeners.get(room)?.get(threadId);
+  if (listeners) for (const listener of listeners) listener(seed.events);
 };
 
 export const clearThreadOpenSeedSnapshotsForTests = (): void => {

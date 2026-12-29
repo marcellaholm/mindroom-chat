@@ -134,14 +134,15 @@ export {
   type CachedRoomEventPage,
 } from './db';
 
-type ReaderEventSource =
-  | { ownedEvents: readonly MatrixEvent[] | undefined }
-  | { findOwnedEvent: (id: string) => MatrixEvent | undefined };
-type ReaderEvents = ReaderEventSource & {
+type ReaderEventLookup = (id: string) => MatrixEvent | undefined;
+type ReaderEvents = {
+  findOwnedEvent: ReaderEventLookup;
   onReuse?: (event: MatrixEvent) => void;
 };
 
-const indexEncryptedReaderEvents = (events: readonly MatrixEvent[] | undefined) => {
+export const indexEncryptedReaderEvents = (
+  events: readonly MatrixEvent[] | undefined
+): ReaderEventLookup => {
   let byId: Map<string, MatrixEvent> | undefined;
   return (id: string) => {
     if (!events) return undefined;
@@ -285,11 +286,6 @@ export const createPreferLiveEventMapper = (
   mapEvent: (rawEvent: Partial<IEvent>) => MatrixEvent,
   reader?: ReaderEvents
 ): ((rawEvent: Partial<IEvent>) => MatrixEvent) => {
-  const findOwnedEvent =
-    reader &&
-    ('findOwnedEvent' in reader
-      ? reader.findOwnedEvent
-      : indexEncryptedReaderEvents(reader.ownedEvents));
   return (rawEvent) => {
     const eventId = typeof rawEvent.event_id === 'string' ? rawEvent.event_id : undefined;
     const liveEvent = eventId ? room.findEventById(eventId) : undefined;
@@ -297,18 +293,14 @@ export const createPreferLiveEventMapper = (
 
     // A pending SDK decryption belongs to its object. Once readable, map normally so
     // fresh wire metadata (including SDK local age) is not masked by the old object.
-    if (
-      findOwnedEvent &&
-      eventId?.startsWith('$') &&
-      isReusableEncryptedWire(rawEvent, room.roomId)
-    ) {
-      const held = findOwnedEvent(eventId);
+    if (reader && eventId?.startsWith('$') && isReusableEncryptedWire(rawEvent, room.roomId)) {
+      const held = reader.findOwnedEvent(eventId);
       if (
         held &&
         canReusePendingEncryptedEvent(room, held, eventId) &&
         sameReaderWire(held.event, rawEvent)
       ) {
-        reader?.onReuse?.(held);
+        reader.onReuse?.(held);
         return held;
       }
     }
@@ -325,11 +317,11 @@ export const createPreferLiveEventMapper = (
 const createThreadSeedReuseMapper = (
   mx: MatrixClient,
   room: Room,
-  decrypt: boolean,
-  reader: ReaderEventSource
+  mapEvent: (rawEvent: Partial<IEvent>) => MatrixEvent,
+  findOwnedEvent: ReaderEventLookup
 ) =>
-  createPreferLiveEventMapper(room, mx.getEventMapper({ decrypt }), {
-    ...reader,
+  createPreferLiveEventMapper(room, mapEvent, {
+    findOwnedEvent,
     onReuse: (event) => {
       if (!event.isBeingDecrypted()) {
         // Retry the same failed object even for decrypt:false: approval awaits decryption
@@ -342,21 +334,27 @@ const createThreadSeedReuseMapper = (
 
 export const createThreadSeedEventMapper = (mx: MatrixClient, room: Room, threadId: string) =>
   // Capture the seed the open has shown: SDK refresh can replace it before IDB reads.
-  createThreadSeedReuseMapper(mx, room, true, {
-    ownedEvents: peekThreadOpenSeedSnapshot(room, threadId),
-  });
+  createThreadSeedReuseMapper(
+    mx,
+    room,
+    mx.getEventMapper({ decrypt: true }),
+    indexEncryptedReaderEvents(peekThreadOpenSeedSnapshot(room, threadId))
+  );
 
 export const createThreadDiscoverySeedEventMapper = (
   mx: MatrixClient,
   room: Room,
   threadId: string
 ) => {
-  const { observe, find } = createThreadOpenSeedPendingLookup(room, threadId, (event, id) =>
-    canReusePendingEncryptedEvent(room, event, id)
+  const mapper = mx.getEventMapper({ decrypt: false });
+  const { unsubscribe, find } = createThreadOpenSeedPendingLookup(
+    room,
+    threadId,
+    canReusePendingEncryptedEvent
   );
   return {
-    observe,
-    mapEvent: createThreadSeedReuseMapper(mx, room, false, { findOwnedEvent: find }),
+    unsubscribe,
+    mapEvent: createThreadSeedReuseMapper(mx, room, mapper, find),
   };
 };
 

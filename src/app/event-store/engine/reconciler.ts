@@ -49,6 +49,7 @@ import { RelationType } from 'matrix-js-sdk';
 import type { IEvent, MatrixClient, MatrixEvent, Room, Thread } from 'matrix-js-sdk';
 import {
   createPreferLiveEventMapper,
+  indexEncryptedReaderEvents,
   persistThreadEventCacheSnapshotCommitted,
 } from '../cache/eventRepository';
 import {
@@ -432,7 +433,7 @@ const runThreadReconcilePass = async ({
   );
   const mapper = mx.getEventMapper();
   const preferLive = createPreferLiveEventMapper(room, mapper, {
-    ownedEvents: cachedPage?.hydratedEvents,
+    findOwnedEvent: indexEncryptedReaderEvents(cachedPage?.hydratedEvents),
   });
 
   const scan = await scanThreadRelations({

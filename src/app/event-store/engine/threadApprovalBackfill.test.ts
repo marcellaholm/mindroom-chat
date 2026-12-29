@@ -104,7 +104,10 @@ it('refreshes an omitted retained origin to recover a missed redaction', async (
   const result = await enqueueThreadApprovalBackfill(mx, scheduler, roomId, threadId, undefined, [
     retained,
   ]);
-  expect(fetch).toHaveBeenCalledWith(roomId, '$approval');
+  expect(fetch).toHaveBeenCalledWith(roomId, '$approval', {
+    abortSignal: expect.any(AbortSignal),
+    localTimeoutMs: 15_000,
+  });
   expect(result.events[0]!.isRedacted()).toBe(true);
   expect(collectThreadApprovals([retained, ...result.events], roomId, threadId)).toEqual([]);
 });
@@ -133,7 +136,7 @@ it('refreshes an omitted retained edit without fetching unrelated origins during
     [retained],
     [retained, edit]
   );
-  expect(fetch.mock.calls).toEqual([[roomId, '$edit']]);
+  expect(fetch.mock.calls.map(([room, id]) => [room, id])).toEqual([[roomId, '$edit']]);
   expect(
     collectThreadApprovals([retained, edit, ...result.events], roomId, threadId)[0]!.approval.status
   ).toBe('pending');
@@ -299,21 +302,22 @@ describe('thread approval backfill', () => {
   });
 
   it.each([
-    ['arrived', 1, true],
-    ['arrived', 2, true],
-    ['narrowed', 1, true],
-    ['narrowed', 2, true],
-    ['narrowed-before-target-page', 2, true],
-    ['narrowed-after-later-page-start', 2, true],
-    ['widens-then-narrows-before-third-page', 3, true],
-    ['readable-then-omitted', 3, false],
-    ['duplicated-then-omitted', 3, false],
-    ['redacted-then-republished', 3, false],
-    ['conflicting', 1, false],
-    ['redacted', 1, false],
-    ['cleared', 1, false],
-    ['replaced-room', 1, false],
-  ] as const)('maps a %s seed on approval page %i (reuse: %s)', async (change, seedPage, reuse) => {
+    ['arrival in page 1', undefined, [['wide']], true],
+    ['arrival in page 2', undefined, [[], ['wide']], true],
+    ['narrowed in page 1', 'wide', [['narrow']], true],
+    ['narrowed before page 2', 'wide', [['narrow'], []], true],
+    ['narrowed in page 2', 'wide', [[], ['narrow']], true],
+    ['wide between pages', 'narrow', [['wide'], ['narrow'], []], true],
+    ['wide only within one fetch', 'narrow', [['wide', 'narrow'], []], true],
+    ['readable then omitted', 'wide', [['readable'], ['narrow'], []], false],
+    ['duplicate then omitted', 'wide', [['duplicate'], ['narrow'], []], false],
+    ['transient contrary row', 'wide', [['conflict', 'narrow'], []], false],
+    ['redaction then republish', 'wide', [['redacted'], ['wide'], []], false],
+    ['transient redaction then republish', 'wide', [['redacted', 'wide']], false],
+    ['cleared then reseeded narrow', 'wide', [['clear', 'narrow']], false],
+    ['clear allows a new pending seed', 'wide', [['redacted', 'clear', 'wide']], true],
+    ['other Room and thread', 'narrow', [['elsewhere']], false],
+  ] as const)('uses the right seed: %s', async (_case, initial, transitions, reuse) => {
     const { mx, room, scheduler } = setup();
     vi.spyOn(room, 'hasEncryptionStateEvent').mockReturnValue(true);
     const card = cardOf(original.type);
@@ -346,7 +350,6 @@ describe('thread approval backfill', () => {
     await reply.attemptDecryption(crypto);
     expect(reply.isDecryptionFailure()).toBe(true);
 
-    const targetOnThirdPage = seedPage === 3;
     const recentWire = {
       ...card,
       event_id: '$recent',
@@ -354,91 +357,156 @@ describe('thread approval backfill', () => {
       content: { msgtype: 'm.text', body: 'Recent', 'm.relates_to': wire.content['m.relates_to'] },
     };
     const recent = new MatrixEvent(recentWire);
-    if (change !== 'arrived') {
-      const initial =
-        change === 'widens-then-narrows-before-third-page' ||
-        change === 'narrowed-after-later-page-start'
-          ? recent
-          : reply;
-      saveThreadOpenSeedSnapshot(room, threadId, [initial]);
-    }
-    const page = deferred<{ chunk: IEvent[] }>();
-    const first = deferred<{ chunk: IEvent[]; next_batch: string }>();
-    const second = deferred<{ chunk: IEvent[]; next_batch: string }>();
+    const readable = new MatrixEvent(structuredClone(wire));
+    await readable.attemptDecryption({
+      decryptEvent: async () => ({ clearEvent: card }),
+    } as unknown as CryptoBackend);
+    const snapshots = {
+      narrow: [recent],
+      wide: [recent, reply],
+      readable: [recent, readable],
+      duplicate: [recent, reply, reply],
+      conflict: [recent, new MatrixEvent(card)],
+      redacted: [recent, new MatrixEvent(redacted(card).unsigned.redacted_because)],
+    };
+    if (initial) saveThreadOpenSeedSnapshot(room, threadId, snapshots[initial]);
+    const pages = transitions.map(() => deferred<{ chunk: IEvent[]; next_batch?: string }>());
     const fetch = vi
       .spyOn(mx, 'fetchRelations')
-      .mockImplementation(async (_room, _target, relation, _type, options) => {
-        if (relation !== RelationType.Thread) return { chunk: [] };
-        if (targetOnThirdPage && !options?.from) return first.promise;
-        if (targetOnThirdPage && options?.from === 'second') return second.promise;
-        if (seedPage === 2 && !options?.from) {
-          if (change === 'narrowed-before-target-page')
-            saveThreadOpenSeedSnapshot(room, threadId, [recent]);
-          if (change === 'narrowed-after-later-page-start')
-            saveThreadOpenSeedSnapshot(room, threadId, [reply]);
-          return { chunk: [], next_batch: 'later' };
-        }
-        return page.promise;
-      });
+      .mockImplementation(async (_room, _target, relation, _type, opts) =>
+        relation === RelationType.Thread ? pages[Number(opts?.from ?? 0)]!.promise : { chunk: [] }
+      );
     const job = enqueueThreadApprovalBackfill(mx, scheduler, roomId, threadId);
     try {
-      if (targetOnThirdPage) {
-        await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
-        const observed = [recent];
-        if (change === 'readable-then-omitted') {
-          const readable = new MatrixEvent(structuredClone(wire));
-          await readable.attemptDecryption({
-            decryptEvent: async () => ({ clearEvent: card }),
-          } as unknown as CryptoBackend);
-          observed.push(readable);
-        } else if (change === 'duplicated-then-omitted') {
-          observed.push(reply, reply);
-        } else if (change === 'redacted-then-republished') {
-          observed.push(new MatrixEvent(redacted(card).unsigned.redacted_because));
-        } else observed.push(reply);
-        saveThreadOpenSeedSnapshot(room, threadId, observed);
-        first.resolve({ chunk: [recentWire], next_batch: 'second' });
-        await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
-        saveThreadOpenSeedSnapshot(
-          room,
-          threadId,
-          change === 'redacted-then-republished' ? [recent, reply] : [recent]
+      for (const [i, steps] of transitions.entries()) {
+        await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(i + 1));
+        for (const step of steps) {
+          if (step === 'clear') clearRoomThreadOpenSeedSnapshots(room);
+          else if (step === 'elsewhere') {
+            const other = new Room(roomId, mx, '@alice:example.org');
+            saveThreadOpenSeedSnapshot(other, threadId, snapshots.wide);
+            saveThreadOpenSeedSnapshot(room, '$other', snapshots.wide);
+          } else saveThreadOpenSeedSnapshot(room, threadId, snapshots[step]);
+          await Promise.resolve();
+        }
+        pages[i]!.resolve(
+          i + 1 === pages.length
+            ? { chunk: [wire] }
+            : { chunk: [{ ...recentWire, event_id: `$newer-${i}` }], next_batch: `${i + 1}` }
         );
-        second.resolve({ chunk: [{ ...recentWire, event_id: '$middle' }], next_batch: 'third' });
       }
-      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(seedPage));
-      if (change === 'cleared') clearRoomThreadOpenSeedSnapshots(room);
-      if (change === 'replaced-room')
-        mx.store.storeRoom(new Room(roomId, mx, '@alice:example.org'));
-      const newer =
-        change === 'arrived'
-          ? reply
-          : change === 'conflicting'
-            ? new MatrixEvent(card)
-            : change === 'redacted'
-              ? new MatrixEvent(redacted(card).unsigned.redacted_because)
-              : recent;
-      if (!targetOnThirdPage && change !== 'narrowed-before-target-page')
-        saveThreadOpenSeedSnapshot(room, threadId, [newer]);
-      page.resolve({ chunk: [wire] });
       const result = await job;
       expect(result.error).toBeUndefined();
-      if (change === 'replaced-room') {
-        expect(result.events).toEqual([]);
-        expect(decryptEvent).toHaveBeenCalledTimes(1);
-        return;
-      }
       expect(result.events).toHaveLength(1);
       expect(result.events[0] === reply).toBe(reuse);
       expect(result.repairedEventIds).toEqual([original.event_id]);
       expect(decryptEvent).toHaveBeenCalledTimes(2);
       expect(decryptEvent.mock.calls[1]?.[0] === reply).toBe(reuse);
     } finally {
-      first.resolve({ chunk: [], next_batch: '' });
-      second.resolve({ chunk: [], next_batch: '' });
-      page.resolve({ chunk: [] });
+      for (const page of pages) page.resolve({ chunk: [] });
     }
   });
+
+  it.each(['discovery page', 'repair', 'retained event', 'retained decryption'] as const)(
+    'drops partial history when the Room is replaced during %s',
+    async (stage) => {
+      const { mx, room, scheduler } = setup();
+      vi.spyOn(room, 'hasEncryptionStateEvent').mockReturnValue(true);
+      const card = cardOf(original.type);
+      const retainedWire = { ...card, event_id: '$omitted' };
+      const retained = new MatrixEvent(retainedWire);
+      vi.spyOn(room, 'findEventById').mockImplementation((id) =>
+        id === '$omitted' ? retained : undefined
+      );
+      const started = deferred<void>();
+      const release = deferred<void>();
+      const stall = async () => {
+        started.resolve();
+        await release.promise;
+      };
+      const relations = vi
+        .spyOn(mx, 'fetchRelations')
+        .mockResolvedValueOnce({
+          chunk: [card],
+          ...(stage === 'discovery page' && { next_batch: 'older' }),
+        })
+        .mockImplementation(async () => {
+          if (stage === 'discovery page' || stage === 'repair') await stall();
+          return { chunk: [decisionOf(card)] };
+        });
+      const byId = vi.spyOn(mx, 'fetchRoomEvent').mockImplementation(async () => {
+        if (stage === 'retained event') await stall();
+        return redacted(retainedWire);
+      });
+      const decrypt = vi.spyOn(mx, 'decryptEventIfNeeded').mockImplementation(async (event) => {
+        if (stage === 'retained decryption' && event === retained) await stall();
+      });
+      const job = enqueueThreadApprovalBackfill(mx, scheduler, roomId, threadId, undefined, [
+        retained,
+      ]);
+      try {
+        await started.promise;
+        mx.store.storeRoom(new Room(roomId, mx, '@alice:example.org'));
+        release.resolve();
+        await expect(job).resolves.toEqual({ events: [], repairedEventIds: [] });
+        expect(relations).toHaveBeenCalledTimes(
+          stage === 'discovery page' || stage === 'repair' ? 2 : 3
+        );
+        expect(byId).toHaveBeenCalledTimes(stage.startsWith('retained') ? 1 : 0);
+        if (stage === 'retained event') {
+          expect(retained.isRedacted()).toBe(false);
+          expect(decrypt).not.toHaveBeenCalledWith(retained);
+        }
+      } finally {
+        release.resolve();
+      }
+    }
+  );
+
+  it.each(['Back during decryption', 'completion', 'fetch error'] as const)(
+    'unsubscribes from the seed on %s',
+    async (exit) => {
+      const { mx, room, scheduler } = setup();
+      vi.spyOn(room, 'hasEncryptionStateEvent').mockReturnValue(true);
+      const page = deferred<{ chunk: IEvent[] }>();
+      const decrypting = deferred<void>();
+      const releaseDecrypt = deferred<void>();
+      const fetch = vi.spyOn(mx, 'fetchRelations').mockReturnValue(page.promise);
+      vi.spyOn(mx, 'decryptEventIfNeeded').mockImplementationOnce(() => {
+        decrypting.resolve();
+        return releaseDecrypt.promise;
+      });
+      const job = enqueueThreadApprovalBackfill(mx, scheduler, roomId, threadId).catch(
+        () => undefined
+      );
+      const reply = new MatrixEvent({ ...original, type: 'm.room.encrypted' });
+      const visited = vi.spyOn(reply, 'isBeingDecrypted').mockImplementationOnce(() => {
+        throw new Error('Only the seed subscriber reads this');
+      });
+      const publish = () => saveThreadOpenSeedSnapshot(room, threadId, [reply]);
+      try {
+        await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+        expect(publish).not.toThrow();
+        expect(visited).toHaveBeenCalledOnce();
+        if (exit === 'Back during decryption') {
+          page.resolve({ chunk: [original] });
+          await decrypting.promise;
+          expect(scheduler.abort(roomId, threadId, 'thread-approvals')).toBe(true);
+        } else {
+          if (exit === 'fetch error') page.reject(new Error('Unavailable'));
+          else page.resolve({ chunk: [] });
+          await job;
+        }
+        visited.mockClear();
+        publish();
+        expect(visited).not.toHaveBeenCalled();
+      } finally {
+        page.resolve({ chunk: [] });
+        releaseDecrypt.resolve();
+        await job;
+      }
+    }
+  );
 
   it('returns partial history with an error and never loops on repeated pagination tokens', async () => {
     const { mx, room, scheduler } = setup();
@@ -470,48 +538,60 @@ describe('thread approval backfill', () => {
     expect(fetch).toHaveBeenCalledOnce();
   });
 
-  it('aborts a stalled discovery request on Back so its queued replacement can run', async () => {
-    const stalled = deferred<Response>();
-    const fetch = vi
-      .fn<typeof globalThis.fetch>()
-      .mockImplementationOnce(() => stalled.promise)
-      .mockImplementation(async () => Response.json({ chunk: [] }));
-    const { mx, room, scheduler } = setup(fetch);
-    vi.spyOn(room, 'hasEncryptionStateEvent').mockReturnValue(true);
-    const relations = vi.spyOn(mx, 'fetchRelations');
-    const first = enqueueThreadApprovalBackfill(mx, scheduler, roomId, threadId).catch(
-      () => undefined
-    );
-    let replacement: ReturnType<typeof enqueueThreadApprovalBackfill> | undefined;
-    try {
-      await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
-      const transportSignal = fetch.mock.calls[0]?.[1]?.signal;
-      const options = relations.mock.calls[0]?.[4];
-      expect(scheduler.abort(roomId, threadId, 'thread-approvals')).toBe(true);
-      replacement = enqueueThreadApprovalBackfill(mx, scheduler, roomId, threadId);
-      // The real patched SDK must settle even if the transport has not answered yet.
-      await vi.waitFor(
-        () =>
-          expect({
-            transportAborted: transportSignal?.aborted,
-            schedulerAborted: options?.abortSignal?.aborted,
-            timeout: options?.localTimeoutMs,
-            requests: fetch.mock.calls.length,
-          }).toEqual({
-            transportAborted: true,
-            schedulerAborted: true,
-            timeout: 15_000,
-            requests: 2,
-          }),
-        { timeout: 500 }
-      );
-      await expect(replacement).resolves.toEqual({ events: [], repairedEventIds: [] });
-    } finally {
-      stalled.resolve(Response.json({ chunk: [] }));
-      await first;
-      await replacement?.catch(() => undefined);
+  it.each(['discovery', 'retained by ID'] as const)(
+    'aborts a stalled %s request on Back so its queued replacement can run',
+    async (stage) => {
+      const byId = stage === 'retained by ID';
+      const stalled = deferred<Response>();
+      const fetch = vi.fn<typeof globalThis.fetch>();
+      if (byId) fetch.mockImplementationOnce(async () => Response.json({ chunk: [] }));
+      fetch
+        .mockImplementationOnce(() => stalled.promise)
+        .mockImplementation(async () => Response.json({ chunk: [] }));
+      const { mx, room, scheduler } = setup(fetch);
+      vi.spyOn(room, 'hasEncryptionStateEvent').mockReturnValue(true);
+      const relations = vi.spyOn(mx, 'fetchRelations');
+      const roomEvent = vi.spyOn(mx, 'fetchRoomEvent');
+      const first = enqueueThreadApprovalBackfill(
+        mx,
+        scheduler,
+        roomId,
+        threadId,
+        undefined,
+        byId ? [new MatrixEvent(original)] : []
+      ).catch(() => undefined);
+      let replacement: ReturnType<typeof enqueueThreadApprovalBackfill> | undefined;
+      const beforeBack = byId ? 2 : 1;
+      try {
+        await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(beforeBack));
+        const transportSignal = fetch.mock.calls[beforeBack - 1]?.[1]?.signal;
+        const options = byId ? roomEvent.mock.calls[0]?.[2] : relations.mock.calls[0]?.[4];
+        expect(scheduler.abort(roomId, threadId, 'thread-approvals')).toBe(true);
+        replacement = enqueueThreadApprovalBackfill(mx, scheduler, roomId, threadId);
+        // The real SDK must settle even if the transport never returned a response.
+        await vi.waitFor(
+          () =>
+            expect({
+              transportAborted: transportSignal?.aborted,
+              schedulerAborted: options?.abortSignal?.aborted,
+              timeout: options?.localTimeoutMs,
+              requests: fetch.mock.calls.length,
+            }).toEqual({
+              transportAborted: true,
+              schedulerAborted: true,
+              timeout: 15_000,
+              requests: beforeBack + 1,
+            }),
+          { timeout: 500 }
+        );
+        await expect(replacement).resolves.toEqual({ events: [], repairedEventIds: [] });
+      } finally {
+        stalled.resolve(Response.json(byId ? original : { chunk: [] }));
+        await first;
+        await replacement?.catch(() => undefined);
+      }
     }
-  });
+  );
 });
 
 it('retains the complete page when one unexpected decryption failure rejects', async () => {
