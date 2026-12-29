@@ -62,11 +62,15 @@ public class MindRoomCallServiceLifecycleTest {
     private final ShadowNotificationManager notifications = Shadow.extract(app.getSystemService(NotificationManager.class));
     private final TestPlugin plugin = new TestPlugin();
 
-    private Intent submit(TestPlugin caller, String name) {
+    private void start(TestPlugin caller, String name) {
         Reply reply = new Reply("start", name);
         caller.start(reply);
         assertTrue(reply.resolved);
         assertEquals(Boolean.TRUE, reply.active);
+    }
+
+    private Intent submit(TestPlugin caller, String name) {
+        start(caller, name);
         Intent intent = requests.getNextStartedService();
         assertNotNull(intent);
         assertEquals(MindRoomCallService.class.getName(), intent.getComponent().getClassName());
@@ -89,7 +93,8 @@ public class MindRoomCallServiceLifecycleTest {
         assertEquals(1, notifications.size());
         Notification notice = notifications.getNotification(4101);
         assertNotNull(notice);
-        assertEquals("Call in " + name, notice.extras.getCharSequence(Notification.EXTRA_TITLE));
+        assertEquals(name == null ? "MindRoom call in progress" : "Call in " + name,
+            notice.extras.getCharSequence(Notification.EXTRA_TITLE));
     }
 
     @Test
@@ -147,6 +152,51 @@ public class MindRoomCallServiceLifecycleTest {
     }
 
     @Test
+    public void sameDisplayedRoomDoesNotResubmitUntilTheServiceIsLost() {
+        Intent first = submit(plugin, "  First\tRoom  ");
+        ServiceController<MindRoomCallService> ctl = Robolectric.buildService(MindRoomCallService.class, first).create();
+        ShadowService state = Shadow.extract(ctl.get());
+        deliver(ctl.get(), first, 1);
+        assertForeground("First Room");
+
+        start(plugin, "First Room");
+        assertNull("Healthy same-title reassertion must not submit a start", requests.peekNextStartedService());
+        assertFalse(state.isStoppedBySelf());
+        assertForeground("First Room");
+        ctl.destroy();
+        assertEquals(0, notifications.size());
+
+        Intent retry = submit(plugin, "First Room");
+        ServiceController<MindRoomCallService> restarted = Robolectric.buildService(MindRoomCallService.class, retry).create();
+        deliver(restarted.get(), retry, 1);
+        assertForeground("First Room");
+        end(plugin);
+        restarted.destroy();
+        assertEquals(0, notifications.size());
+    }
+
+    @Test
+    public void changedTitlePromotesAndEquivalentDefaultTitleDoesNot() {
+        Intent first = submit(plugin, "First");
+        ServiceController<MindRoomCallService> ctl = Robolectric.buildService(MindRoomCallService.class, first).create();
+        ShadowService state = Shadow.extract(ctl.get());
+        deliver(ctl.get(), first, 1);
+        assertForeground("First");
+
+        Intent changed = submit(plugin, null);
+        deliver(ctl.get(), changed, 2);
+        assertForeground(null);
+        start(plugin, " \t ");
+        assertNull("Equivalent default title must not submit a start", requests.peekNextStartedService());
+        assertFalse(state.isStoppedBySelf());
+        assertForeground(null);
+        end(plugin);
+        assertEquals(2, state.getStopSelfResultId());
+        ctl.destroy();
+        assertEquals(0, notifications.size());
+    }
+
+    @Test
     public void failedRefreshCanRetryOnANewService() {
         Intent first = submit(plugin, "First");
         ServiceController<MindRoomCallService> ctl = Robolectric.buildService(MindRoomCallService.class, first).create();
@@ -178,21 +228,22 @@ public class MindRoomCallServiceLifecycleTest {
 
     @Test
     public void oldBridgeShutdownDoesNotEndTheReplacement() {
-        Intent first = submit(plugin, "First");
+        Intent first = submit(plugin, "Same");
+        ServiceController<MindRoomCallService> ctl = Robolectric.buildService(MindRoomCallService.class, first).create();
+        ShadowService state = Shadow.extract(ctl.get());
+        deliver(ctl.get(), first, 1);
         TestPlugin successor = new TestPlugin();
-        Intent next = submit(successor, "Next");
+        Intent next = submit(successor, "Same");
         plugin.handleOnDestroy();
+        assertFalse(state.isStoppedBySelf());
         assertNull(requests.getNextStoppedService());
         Reply obsolete = new Reply("start", "Obsolete");
         plugin.start(obsolete);
         assertEquals(Boolean.FALSE, obsolete.active);
         assertNull(requests.peekNextStartedService());
-        ServiceController<MindRoomCallService> ctl = Robolectric.buildService(MindRoomCallService.class, first).create();
-        ShadowService state = Shadow.extract(ctl.get());
-        deliver(ctl.get(), first, 1);
         deliver(ctl.get(), next, 2);
         assertFalse(state.isStoppedBySelf());
-        assertForeground("Next");
+        assertForeground("Same");
         successor.handleOnDestroy();
         assertEquals(2, state.getStopSelfResultId());
         ctl.destroy();

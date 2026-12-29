@@ -11,6 +11,7 @@ import android.os.IBinder;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.ServiceCompat;
 import com.getcapacitor.Logger;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -28,7 +29,7 @@ public class MindRoomCallService extends Service {
     static final int MAX_ROOM_NAME_LENGTH = 80;
 
     private static final String EXTRA_REQUEST = "request";
-    private record Start(Object owner, String request) {}
+    private record Start(Object owner, String request, String roomName) {}
 
     // All submissions, cancellation, and delivery bookkeeping share this class's lock.
     private static Start wanted;
@@ -36,10 +37,15 @@ public class MindRoomCallService extends Service {
     private int promotedStartId;
 
     static synchronized boolean submitStart(Context context, Intent intent, Object caller) {
+        String roomName = intent.getStringExtra(EXTRA_ROOM_NAME);
+        // A same-title reassertion must not risk a new promotion of a healthy service.
+        if (promoted != null && wanted != null && wanted.owner() == caller && Objects.equals(wanted.roomName(), roomName)) {
+            return true;
+        }
         String next = UUID.randomUUID().toString();
         intent.putExtra(EXTRA_REQUEST, next);
         if (context.startForegroundService(intent) == null) return false;
-        wanted = new Start(caller, next);
+        wanted = new Start(caller, next, roomName);
         promoted = null;
         return true;
     }
@@ -48,7 +54,11 @@ public class MindRoomCallService extends Service {
         if (wanted == null || wanted.owner() != caller) return;
         wanted = null;
         // A queued start must first try startForeground or Android can crash the process.
-        if (promoted != null) promoted.stopSelfResult(promoted.promotedStartId);
+        if (promoted != null) {
+            MindRoomCallService service = promoted;
+            promoted = null;
+            service.stopSelfResult(service.promotedStartId);
+        }
     }
 
     @Override
