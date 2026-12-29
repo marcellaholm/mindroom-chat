@@ -60,6 +60,7 @@ import {
 } from '../threads/threadUtils';
 import { mergeThreadBackfillEvents } from './threadCacheSnapshot';
 import {
+  createThreadSeedEventIndex,
   getThreadOpenSeedSnapshot,
   peekThreadOpenSeedSnapshot,
   saveThreadOpenSeedSnapshot,
@@ -135,6 +136,7 @@ export {
 
 type ReaderEvents = {
   ownedEvents: readonly MatrixEvent[] | undefined;
+  findOwnedEvent?: ((id: string) => MatrixEvent | undefined) | undefined;
   onReuse?: (event: MatrixEvent) => void;
 };
 
@@ -258,7 +260,8 @@ export const createPreferLiveEventMapper = (
   mapEvent: (rawEvent: Partial<IEvent>) => MatrixEvent,
   reader?: ReaderEvents
 ): ((rawEvent: Partial<IEvent>) => MatrixEvent) => {
-  let byId: Map<string, MatrixEvent> | undefined;
+  const findOwnedEvent =
+    reader?.findOwnedEvent ?? createThreadSeedEventIndex(reader?.ownedEvents).find;
   return (rawEvent) => {
     const eventId = typeof rawEvent.event_id === 'string' ? rawEvent.event_id : undefined;
     const liveEvent = eventId ? room.findEventById(eventId) : undefined;
@@ -267,14 +270,7 @@ export const createPreferLiveEventMapper = (
     // A pending SDK decryption belongs to its object. Once readable, map normally so
     // fresh wire metadata (including SDK local age) is not masked by the old object.
     if (reader && eventId?.startsWith('$') && isReusableEncryptedWire(rawEvent, room.roomId)) {
-      if (!byId) {
-        byId = new Map();
-        for (const event of reader.ownedEvents ?? []) {
-          const id = event.getId();
-          if (id && event.isEncrypted()) byId.set(id, event);
-        }
-      }
-      const held = byId.get(eventId);
+      const held = findOwnedEvent(eventId);
       if (
         held &&
         (held.isBeingDecrypted() || held.isDecryptionFailure()) &&
@@ -305,16 +301,16 @@ export const createThreadSeedEventMapper = (
   threadId: string,
   {
     decrypt = true,
-    ownedEvents = peekThreadOpenSeedSnapshot(room, threadId),
+    findOwnedEvent,
   }: {
     decrypt?: boolean;
-    ownedEvents?: readonly MatrixEvent[];
+    findOwnedEvent?: (id: string) => MatrixEvent | undefined;
   } = {}
 ) => {
   // Capture the seed the open has shown: SDK refresh can replace it before IDB reads.
-  // Network readers create their mapper after the response so they can see a newly loaded seed.
   return createPreferLiveEventMapper(room, mx.getEventMapper({ decrypt }), {
-    ownedEvents,
+    ownedEvents: findOwnedEvent ? undefined : peekThreadOpenSeedSnapshot(room, threadId),
+    findOwnedEvent,
     onReuse: (event) => {
       if (!event.isBeingDecrypted()) {
         // Retry the same failed object even for decrypt:false: approval awaits decryption

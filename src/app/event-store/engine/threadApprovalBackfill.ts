@@ -6,7 +6,7 @@ import {
   MINDROOM_TOOL_APPROVAL_EVENT,
 } from '../../matrix/protocol/toolApproval';
 import { createPreferLiveEventMapper, createThreadSeedEventMapper } from '../cache/eventRepository';
-import { peekThreadOpenSeedSnapshot } from '../cache/threadOpenSeedCache';
+import { createThreadOpenSeedRequestLookup } from '../cache/threadOpenSeedCache';
 import type { BackfillJobKind, BackfillScheduler } from './backfillScheduler';
 
 /** Why approval history is incomplete; the view names it in the app language. */
@@ -48,33 +48,26 @@ export const enqueueThreadApprovalBackfill = (
         origin?: MatrixEvent
       ) => {
         const onePage = relation === RelationType.Thread && eventType === 'm.room.message';
-        const canBorrowSeed = encrypted && relation === RelationType.Thread;
-        let indexedSeed: readonly MatrixEvent[] | undefined;
-        let mapPageEvent = mapEvent;
+        const captureSeed =
+          encrypted && relation === RelationType.Thread
+            ? createThreadOpenSeedRequestLookup(room, threadId)
+            : undefined;
+        const shouldStop = () => signal.aborted || (!!captureSeed && mx.getRoom(roomId) !== room);
         let from: string | undefined;
         const seen = new Set<string>();
         do {
-          if (signal.aborted) return;
+          if (shouldStop()) return;
+          const readSeed = captureSeed?.();
           const page = await mx.fetchRelations(roomId, target, relation, eventType, {
             dir: Direction.Backward,
             limit: 100,
             ...(from ? { from } : {}),
           });
-          if (signal.aborted) return;
-          // A cache read can publish a seed while any page is in flight. Keep the
-          // mapper's lazy index across pages unless that snapshot changed.
-          if (canBorrowSeed) {
-            const seed = peekThreadOpenSeedSnapshot(room, threadId);
-            if (seed !== indexedSeed) {
-              indexedSeed = seed;
-              mapPageEvent = seed
-                ? createThreadSeedEventMapper(mx, room, threadId, {
-                    decrypt: false,
-                    ownedEvents: seed,
-                  })
-                : mapEvent;
-            }
-          }
+          if (shouldStop()) return;
+          const findOwnedEvent = readSeed?.();
+          const mapPageEvent = findOwnedEvent
+            ? createThreadSeedEventMapper(mx, room, threadId, { decrypt: false, findOwnedEvent })
+            : mapEvent;
           const mapped = page.chunk
             .filter((raw) => !onePage || isToolApprovalContent(raw.type, raw.content ?? {}))
             .map((raw) => {
@@ -86,7 +79,7 @@ export const enqueueThreadApprovalBackfill = (
             mapped.map((event) => mx.decryptEventIfNeeded(event))
           );
           decryptionFailed ||= decryptions.some((result) => result.status === 'rejected');
-          if (signal.aborted) return;
+          if (shouldStop()) return;
           // Keep unavailable ciphertext: the provider owns late-key subscriptions.
           const relevant = mapped.filter((event) => {
             if (

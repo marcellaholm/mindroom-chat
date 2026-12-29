@@ -5,7 +5,11 @@ import {
   getNativeResourceCapture,
   isNativeIOSDiagnosticsAvailable,
 } from '../../diagnostics/nativeDiagnosticsBridge';
-import { collectKnownRedactedEventIds, createIsKnownRedacted } from '../../matrix/eventRevision';
+import {
+  collectExplicitRedactedEventIds,
+  collectKnownRedactedEventIds,
+  createIsKnownRedacted,
+} from '../../matrix/eventRevision';
 import { getReleasableEdits } from '../../matrix/room';
 import { isStandaloneSameSenderReplace } from './eventCacheEditUtils';
 
@@ -58,6 +62,74 @@ export const peekThreadOpenSeedSnapshot = (
 
 export const getThreadOpenSeedSnapshot = (room: Room, threadId: string): MatrixEvent[] =>
   peekThreadOpenSeedSnapshot(room, threadId)?.slice() ?? [];
+
+/** A null result shadows an older reply; undefined means the snapshot has no evidence. */
+export const createThreadSeedEventIndex = (
+  events: readonly MatrixEvent[] | undefined,
+  includeShadows = false
+) => {
+  let byId: Map<string, MatrixEvent | null> | undefined;
+  return {
+    events,
+    find: (id: string) => {
+      if (!events) return undefined;
+      if (!byId) {
+        byId = new Map();
+        for (const event of events) {
+          const eventId = event.getId();
+          if (!eventId || (!includeShadows && !event.isEncrypted())) continue;
+          const other = includeShadows ? byId.get(eventId) : undefined;
+          byId.set(eventId, other === undefined || other === event ? event : null);
+        }
+        if (includeShadows) {
+          for (const id of collectExplicitRedactedEventIds(events.map((event) => event.event))) {
+            byId.set(id, null);
+          }
+        }
+      }
+      return byId.get(id);
+    },
+  };
+};
+
+/** Capture at each request start and read again before mapping its response. */
+export const createThreadOpenSeedRequestLookup = (room: Room, threadId: string) => {
+  let scope: WeakRef<Map<string, Seed>> | undefined;
+  let first: ReturnType<typeof createThreadSeedEventIndex> | undefined;
+  let current: typeof first;
+  const read = () => {
+    const store = threadOpenSeedSnapshots.get(room);
+    if (!store || scope?.deref() !== store) {
+      // Reset even if the room was cleared and reseeded before the response.
+      scope = store && new WeakRef(store);
+      first = current = undefined;
+    }
+    const events = store?.get(threadId)?.events;
+    if (!events) return undefined;
+    if (current?.events !== events) {
+      current = first?.events === events ? first : createThreadSeedEventIndex(events, true);
+    }
+    first ??= current;
+    return current;
+  };
+  return () => {
+    const before = read();
+    const requestScope = scope;
+    return () => {
+      const after = read();
+      if (!after) return undefined;
+      // Keep the first seed across pages, even when this request already started narrowed.
+      const candidates = [after, scope === requestScope ? before : undefined, first];
+      return (id: string) => {
+        for (const seed of candidates) {
+          const found = seed?.find(id);
+          if (found !== undefined) return found ?? undefined;
+        }
+        return undefined;
+      };
+    };
+  };
+};
 
 const bodySize = (event: MatrixEvent): number => {
   const body: unknown = event.getContent().body;

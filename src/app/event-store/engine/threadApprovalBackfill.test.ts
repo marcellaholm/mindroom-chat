@@ -15,7 +15,10 @@ import { createBackfillScheduler } from './backfillScheduler';
 import { enqueueThreadApprovalBackfill } from './threadApprovalBackfill';
 import { collectThreadApprovals } from '../../matrix/protocol/threadApprovalModel';
 import { deferred } from '../../threads/open/test-utils/deferred';
-import { saveThreadOpenSeedSnapshot } from '../cache/threadOpenSeedCache';
+import {
+  clearRoomThreadOpenSeedSnapshots,
+  saveThreadOpenSeedSnapshot,
+} from '../cache/threadOpenSeedCache';
 
 const roomId = '!room:example.org';
 const threadId = '$thread';
@@ -290,7 +293,18 @@ describe('thread approval backfill', () => {
     expect(result.repairedEventIds).toEqual([]);
   });
 
-  it.each([1, 2])('retries the reply seeded while request %i was in flight', async (seedPage) => {
+  it.each([
+    ['arrived', 1, true],
+    ['arrived', 2, true],
+    ['narrowed', 1, true],
+    ['narrowed', 2, true],
+    ['narrowed-before-target-page', 2, true],
+    ['narrowed-after-later-page-start', 2, true],
+    ['conflicting', 1, false],
+    ['redacted', 1, false],
+    ['cleared', 1, false],
+    ['replaced-room', 1, false],
+  ] as const)('maps a %s seed on approval page %i (reuse: %s)', async (change, seedPage, reuse) => {
     const { mx, room, scheduler } = setup();
     vi.spyOn(room, 'hasEncryptionStateEvent').mockReturnValue(true);
     const card = cardOf(original.type);
@@ -323,26 +337,54 @@ describe('thread approval backfill', () => {
     await reply.attemptDecryption(crypto);
     expect(reply.isDecryptionFailure()).toBe(true);
 
+    const recent = new MatrixEvent({ ...card, event_id: '$recent' });
+    if (change !== 'arrived') {
+      const initial = change === 'narrowed-after-later-page-start' ? recent : reply;
+      saveThreadOpenSeedSnapshot(room, threadId, [initial]);
+    }
     const page = deferred<{ chunk: IEvent[] }>();
     const fetch = vi
       .spyOn(mx, 'fetchRelations')
       .mockImplementation(async (_room, _target, relation, _type, options) => {
         if (relation !== RelationType.Thread) return { chunk: [] };
-        if (seedPage === 2 && !options?.from) return { chunk: [], next_batch: 'later' };
+        if (seedPage === 2 && !options?.from) {
+          if (change === 'narrowed-before-target-page')
+            saveThreadOpenSeedSnapshot(room, threadId, [recent]);
+          if (change === 'narrowed-after-later-page-start')
+            saveThreadOpenSeedSnapshot(room, threadId, [reply]);
+          return { chunk: [], next_batch: 'later' };
+        }
         return page.promise;
       });
     const job = enqueueThreadApprovalBackfill(mx, scheduler, roomId, threadId);
     try {
       await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(seedPage));
-      saveThreadOpenSeedSnapshot(room, threadId, [reply]);
+      if (change === 'cleared') clearRoomThreadOpenSeedSnapshots(room);
+      if (change === 'replaced-room')
+        mx.store.storeRoom(new Room(roomId, mx, '@alice:example.org'));
+      const newer =
+        change === 'arrived'
+          ? reply
+          : change === 'conflicting'
+            ? new MatrixEvent(card)
+            : change === 'redacted'
+              ? new MatrixEvent(redacted(card).unsigned.redacted_because)
+              : recent;
+      if (change !== 'narrowed-before-target-page')
+        saveThreadOpenSeedSnapshot(room, threadId, [newer]);
       page.resolve({ chunk: [wire] });
       const result = await job;
       expect(result.error).toBeUndefined();
+      if (change === 'replaced-room') {
+        expect(result.events).toEqual([]);
+        expect(decryptEvent).toHaveBeenCalledTimes(1);
+        return;
+      }
       expect(result.events).toHaveLength(1);
-      expect(result.events[0] === reply).toBe(true);
+      expect(result.events[0] === reply).toBe(reuse);
       expect(result.repairedEventIds).toEqual([original.event_id]);
       expect(decryptEvent).toHaveBeenCalledTimes(2);
-      expect(decryptEvent.mock.calls.every(([event]) => event === reply)).toBe(true);
+      expect(decryptEvent.mock.calls[1]?.[0] === reply).toBe(reuse);
     } finally {
       page.resolve({ chunk: [] });
     }
