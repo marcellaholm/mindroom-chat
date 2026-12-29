@@ -3,6 +3,7 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useInsertionEffect,
@@ -11,6 +12,7 @@ import {
   useState,
 } from 'react';
 import { useStore } from 'jotai';
+import { UNSAFE_LocationContext } from 'react-router-dom';
 import type { Room } from 'matrix-js-sdk';
 import { ReactEditor } from 'slate-react';
 import { RoomInput, type RoomInputProps } from '../composer/RoomInput';
@@ -47,6 +49,10 @@ import {
 import { RoomTimeline, type RoomTimelineProps } from '../timeline/RoomTimeline';
 import { usePanelFrame } from '../ui/panels/panelFrameContext';
 import { useRoomNavigate } from '../navigation/useRoomNavigate';
+import {
+  getLocationRoomThreadExitTarget,
+  withRoomThreadExitTargetState,
+} from '../routes/roomNavigateState';
 import { MessageLinkCards } from './MessageLinkCards';
 import { useLatestRef } from '../lib/hooks/useLatestRef';
 import { PaneCollapsedContext, usePaneCollapsed } from '../lib/hooks/usePaneCollapsed';
@@ -279,15 +285,19 @@ export function ThreadView({
     [draft?.view, draft?.getDraftKey, forkView, pluginThread, composerWork]
   );
   const { navigateRoomThread } = useRoomNavigate();
+  const location = useContext(UNSAFE_LocationContext)?.location;
+  const forkExit = location && forkFrom && getLocationRoomThreadExitTarget(location);
   const openFork = useCallback(
     (forkRootId: string) => {
       navigateRoomThread(roomId, forkRootId, undefined, {
         replace: true,
-        preserveOverviewOrigin: true,
+        ...(forkExit?.returnToForkSource && {
+          state: withRoomThreadExitTargetState(undefined, { ...forkExit, threadId: forkRootId }),
+        }),
       });
       return true;
     },
-    [navigateRoomThread, roomId]
+    [forkExit, navigateRoomThread, roomId]
   );
 
   const focusConversation = useCallback(() => {

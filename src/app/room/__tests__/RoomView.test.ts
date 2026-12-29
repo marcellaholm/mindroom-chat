@@ -1818,7 +1818,7 @@ describe('RoomView', { timeout: 30_000 }, () => {
       function Reply() {
         const location = useLocation();
         const mx = useMatrixClient();
-        const scope = useSecondThreadOrigin(mx, room.roomId)?.overview;
+        const scope = useSecondThreadOrigin(mx, room.roomId);
         if (!location.pathname.endsWith('%24reply')) return null;
         seen(scope);
         promote = () =>

@@ -7,10 +7,8 @@ import { currentHistoryLocation } from '../../routes/historyStack';
 import { withSearchParam } from '../../routes/pathUtils';
 import {
   withRoomThreadExitTargetState,
-  type RoomThreadExitTarget,
+  getRoomThreadExitTargetFromHistoryState,
 } from '../../routes/roomNavigateState';
-
-type ForkOverviewOrigin = Omit<RoomThreadExitTarget, 'roomId' | 'threadId'>;
 
 /**
  * Opens a fork draft at `ref` in `targetRoomId ?? room.roomId`:
@@ -22,10 +20,10 @@ type ForkOverviewOrigin = Omit<RoomThreadExitTarget, 'roomId' | 'threadId'>;
  */
 export const useStartThreadFork = (
   room: Room
-): ((ref: ThreadForkRef, targetRoomId?: string, overviewOrigin?: ForkOverviewOrigin) => void) => {
+): ((ref: ThreadForkRef, targetRoomId?: string, returnToForkSource?: true) => void) => {
   const { navigatePath, roomPath } = useRoomNavigate();
   return useCallback(
-    (ref: ThreadForkRef, targetRoomId?: string, overviewOrigin?: ForkOverviewOrigin) => {
+    (ref: ThreadForkRef, targetRoomId?: string, returnToForkSource?: true) => {
       const sourceRoomId = ref.roomId ?? room.roomId;
       const destRoomId = targetRoomId ?? room.roomId;
       const isCrossRoom = sourceRoomId !== destRoomId;
@@ -33,7 +31,9 @@ export const useStartThreadFork = (
         roomId: destRoomId,
         threadId: ref.threadId,
         eventId: isCrossRoom ? undefined : ref.eventId,
-        navigateRoomThreadDirect: (roomId, threadId, eventId, opts) =>
+        navigateRoomThreadDirect: (roomId, threadId, eventId, opts) => {
+          const exit =
+            returnToForkSource && getRoomThreadExitTargetFromHistoryState({ usr: opts?.state });
           navigatePath(
             isCrossRoom
               ? withSearchParam(roomPath(roomId), {
@@ -42,17 +42,17 @@ export const useStartThreadFork = (
                   forkAt: ref.eventId,
                 })
               : withSearchParam(roomPath(roomId, eventId), { threadId, forkAt: ref.eventId }),
-            overviewOrigin
+            exit
               ? {
                   ...opts,
                   state: withRoomThreadExitTargetState(opts?.state, {
-                    ...overviewOrigin,
-                    roomId,
-                    threadId,
+                    ...exit,
+                    returnToForkSource: true,
                   }),
                 }
               : opts
-          ),
+          );
+        },
         location: currentHistoryLocation(),
       });
     },

@@ -57,7 +57,7 @@ export const useSecondThreadOrigin = (
     roomId,
     sessionId,
     { action, replace: true }
-  );
+  )?.overview;
 };
 
 /** The signed-in account holds the reading place even while no host is rendered. */

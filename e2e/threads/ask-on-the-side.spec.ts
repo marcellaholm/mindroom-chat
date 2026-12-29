@@ -150,7 +150,7 @@ async function dragToSelectReply(page: Page, reply: Locator, endIn?: string) {
   await page.mouse.up();
 }
 
-test('asks in the main column while the parent stays live beside it', async ({ page }) => {
+test('asks in the main column and returns to the parent', async ({ page }) => {
   test.setTimeout(240_000);
   const { rootId, replyId, agentMessage } = await setup(page);
   await composer(parent(page)).fill('Keep this parent draft');
@@ -205,26 +205,15 @@ test('asks in the main column while the parent stays live beside it', async ({ p
   const ask = composer(parent(page));
   await expect(ask.locator('blockquote')).toHaveText(growing);
   await expect(ask).toBeFocused();
-  await expect(composer(side(page))).toHaveText('Keep this parent draft');
-  await expect(body(side(page), replyId)).toHaveText(later);
-  const finished = `${later} Keep it away from the heater.`;
-  await agentMessage(edit(replyId, finished, 'completed'));
-  await expect(body(side(page), replyId)).toHaveText(finished);
-  await expect(ask.locator('blockquote')).toHaveText(growing);
+  await expect(side(page)).toHaveCount(0);
   await shot(page, 'desktop-after-ask');
-
-  const secondQuote = 'Keep it away from the heater.';
-  await row(side(page), replyId).focus();
-  await selectBody(body(side(page), replyId), secondQuote);
-  expect(await selectedText()).toBe(secondQuote);
-  const askAgain = side(page).getByRole('button', { name: 'Ask on the side', exact: true });
-  await askAgain.click();
-  await expect(ask.locator('blockquote')).toHaveText([growing, secondQuote]);
+  await parent(page).getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(composer(parent(page))).toHaveText('Keep this parent draft');
+  await selectBody(streaming);
+  await askAction.click();
   await expect(ask).toBeFocused();
-  // Use real keystrokes and verify they land below the second quote, not in the kept pane.
   await page.keyboard.type(question);
   await expect(ask.locator(':scope > p').last()).toHaveText(question);
-  await expect(composer(side(page))).toHaveText('Keep this parent draft');
 
   const sent = page.waitForResponse(
     (response) =>
@@ -244,10 +233,9 @@ test('asks in the main column while the parent stays live beside it', async ({ p
   const answer = 'Use a bird’s nest fern.';
   const answerId = await agentMessage(replyTo(forkId, answer));
   await expect(body(parent(page), answerId)).toHaveText(answer);
-  await expect(body(side(page), answerId)).toHaveCount(0);
-  await expect(body(side(page), replyId)).toHaveText(finished);
-  await side(page).getByRole('button', { name: 'Expand', exact: true }).click({ timeout: 10_000 });
-  await expect(body(parent(page), replyId)).toHaveText(finished);
+  await parent(page).getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(body(parent(page), replyId)).toHaveText(later);
+  await expect(composer(parent(page))).toHaveText('Keep this parent draft');
   await expect(side(page)).toHaveCount(0);
 });
 

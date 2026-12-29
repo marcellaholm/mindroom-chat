@@ -456,8 +456,7 @@ function RoomContent() {
   const focusMainThread = useRef<() => void>(undefined);
   const panePaused = usePanePaused();
   const main = threadId && !isForkDraft ? { roomId, rootId: threadId } : undefined;
-  const origin = useSecondThreadOrigin(client, roomId, threadId);
-  const overviewOrigin = origin?.overview;
+  const overviewOrigin = useSecondThreadOrigin(client, roomId, threadId);
   const second = useSecondThread({
     mx: client,
     main,
@@ -1054,6 +1053,7 @@ function RoomContent() {
         }
       : undefined;
   const askOnTheSide = (target: ThreadForkRef, text: string, sideRoom?: MatrixRoom) => {
+    if (blockThreadMove()) return;
     const source = sideRoom ?? room;
     const destination = source.roomId;
     const fromEncryptedMessage = source.hasEncryptionStateEvent()
@@ -1075,17 +1075,7 @@ function RoomContent() {
       focusMainThread.current?.();
       return;
     }
-    const keep = !sideRoom && secondFits ? keepMain : undefined;
-    const openFork = () => {
-      // Preserve the overview scope through the first send when a thread stays beside the fork.
-      startFork(
-        { ...ref, roomId: destination },
-        destination,
-        secondFits && (keep || kept) ? origin?.target : undefined
-      );
-    };
-    if (keep) keep(openFork, { roomId: destination, threadId: ref.threadId });
-    else openFork();
+    startFork({ ...ref, roomId: destination }, destination, true);
   };
   const secondSurface = shown?.id === 'thread';
   const secondShown = secondFits && secondSurface ? kept?.rootId : undefined;

@@ -307,11 +307,7 @@ export const useRoomViewThreadState = ({
             activeSessionId
           )
         : undefined;
-    const overviewTarget = forkAt
-      ? undefined
-      : currentTarget?.returnToOrigin
-        ? currentTarget
-        : recovered?.target;
+    const overviewTarget = currentTarget?.returnToOrigin ? currentTarget : recovered?.target;
     const overviewPath = overviewTarget?.exitPath;
     const recordedPage = overviewPath ? historyPageOf(overviewPath) : undefined;
     const overview = recordedPage && isThreadOverviewPage(recordedPage) ? recordedPage : undefined;
@@ -355,7 +351,6 @@ export const useRoomViewThreadState = ({
   }, [
     destinationState,
     effectiveThreadId,
-    forkAt,
     location,
     mx,
     navigationType,
@@ -374,7 +369,7 @@ export const useRoomViewThreadState = ({
         returnsToRoom,
         returnsToOverview,
       } = resolveThreadExit();
-      if (destinationSource) {
+      if (destinationSource || exitTarget?.returnToForkSource) {
         // Keep the original entry's URL, state, and composer rather than reconstructing a route.
         window.history.back();
         return;
@@ -443,13 +438,14 @@ export const useRoomViewThreadState = ({
     if (!effectiveThreadId) return null;
     const {
       originPeekFocus,
+      exitTarget,
       destinationSource,
       returnsToRoom,
       returnsToOverview,
       returnsToSpaceThreads,
     } = resolveThreadExit();
     // The destination's live timeline is not the source; use the neutral swipe backdrop.
-    if (destinationSource) return null;
+    if (destinationSource || exitTarget?.returnToForkSource) return null;
     if (returnsToSpaceThreads) {
       return spaceUnderLayerRef.current?.enterLiveSpaceThreadsPeek() ?? null;
     }
