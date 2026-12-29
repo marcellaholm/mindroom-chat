@@ -53,15 +53,15 @@ export function useRoomSignalsVersion(
   return { version, refresh };
 }
 
-/** Foreground requests on threads that would otherwise rest in Later. */
+/** Foreground requests on the given threads. */
 export const useWaitingThreadIds = (
-  room: Room,
-  mx: MatrixClient,
+  room: Room | undefined,
+  mx: MatrixClient | undefined,
   userId: string | undefined,
   candidateRootIds: readonly string[]
 ): ReadonlySet<string> => {
-  const active = candidateRootIds.length > 0 && !!userId && typeof mx?.on === 'function';
-  const roomIds = useMemo(() => [room.roomId], [room.roomId]);
+  const active = !!room && candidateRootIds.length > 0 && !!userId && typeof mx?.on === 'function';
+  const roomIds = useMemo(() => (room ? [room.roomId] : []), [room]);
   const entries = useAtomValue(active ? roomEntriesAtom(room.roomId) : noEntriesAtom);
   const { version, refresh } = useRoomSignalsVersion(mx, roomIds, {
     enabled: active,
@@ -69,7 +69,7 @@ export const useWaitingThreadIds = (
   });
   const { waiting, expiry } = useMemo(() => {
     void version;
-    if (!active || !userId) return NO_WAITING;
+    if (!active || !mx || !userId) return NO_WAITING;
     const now = Date.now();
     const next = new Set<string>();
     let expiry: number | undefined;

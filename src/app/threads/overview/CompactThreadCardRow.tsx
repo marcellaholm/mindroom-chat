@@ -46,6 +46,7 @@ export type CompactThreadCardRowProps = {
   motionRowKey?: string;
   roomName?: string;
   leadingBadges?: ReactNode;
+  attachment?: ReactNode;
   pinned: boolean;
   canToggle: boolean;
   canPin: boolean;
@@ -71,6 +72,7 @@ export const CompactThreadCardRow = React.memo(
     freeText,
     roomName,
     leadingBadges,
+    attachment,
     pinned,
     canToggle,
     canPin,
@@ -263,7 +265,12 @@ export const CompactThreadCardRow = React.memo(
                   otherMatchingParticipants={otherMatchingParticipants}
                   onClick={onThreadClick}
                   onOpenBeside={offered ? handleOpenBeside : undefined}
-                  attachment={callRow && <LazyCallRow {...callRow} />}
+                  attachment={
+                    (callRow || attachment) && [
+                      callRow && <LazyCallRow key="call" {...callRow} />,
+                      attachment,
+                    ]
+                  }
                   badges={badges}
                   room={room}
                   roomName={roomName}

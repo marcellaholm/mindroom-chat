@@ -681,7 +681,9 @@ describe('a fork draft', () => {
       state.realComposer = true;
       const store = createStore();
       const sourceRoom =
-        scope === 'cross-room' ? new Room('!alpha:example.org', mx, '@alice:example.org') : undefined;
+        scope === 'cross-room'
+          ? new Room('!alpha:example.org', mx, '@alice:example.org')
+          : undefined;
       vi.spyOn(mx, 'uploadContent').mockResolvedValue({ content_uri: 'mxc://example.org/notes' });
       onTestFinished(() => {
         for (const draft of store.get(appThreadDraftsAtom).values()) draft.dispose();
@@ -708,7 +710,11 @@ describe('a fork draft', () => {
       }
       function HistoryBack() {
         const navigate = useNavigate();
-        return <button type="button" onClick={() => void navigate(-1)}>Back</button>;
+        return (
+          <button type="button" onClick={() => void navigate(-1)}>
+            Back
+          </button>
+        );
       }
       render(
         <Provider store={store}>
@@ -800,7 +806,6 @@ describe('a fork draft', () => {
     expect(opened).toBe(true);
     expect(state.navigateRoomThread).toHaveBeenCalledWith(room.roomId, '$fork', undefined, {
       replace: true,
-      preserveOverviewOrigin: true,
     });
     focus.mockRestore();
   });
@@ -853,7 +858,6 @@ describe('a fork draft', () => {
     });
     expect(state.navigateRoomThread).toHaveBeenCalledWith(room.roomId, '$newFork', undefined, {
       replace: true,
-      preserveOverviewOrigin: true,
     });
   });
 

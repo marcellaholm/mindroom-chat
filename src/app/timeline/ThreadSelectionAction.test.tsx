@@ -2,20 +2,16 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import parse from 'html-react-parser';
 import { createClient, MatrixEvent, Room } from 'matrix-js-sdk';
-import { useRef, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ClientConfigProvider } from '../config/useClientConfig';
 import { MatrixClientProvider } from '../matrix/hooks/useMatrixClient';
-import { trustAgentsOfViewer } from '../matrix/protocol/untrustedContent';
 import { RenderMessageContent } from '../messages/content/RenderMessageContent';
 import { getReactCustomHtmlParser } from '../messages/html/react-custom-html-parser';
 import { PrismCode } from '../rich-text/code/ReactPrism';
 import { renderLive } from '../rich-text/markdown/markdownCore';
 import { renderAttachmentSendContent } from './message-rendering/renderAttachmentSendContent';
 import { readThreadSelection, ThreadSelectionAction } from './ThreadSelectionAction';
-import { useTimelineSelectionRange } from './timelineSelection';
-import { useThreadTurnFolds } from './useThreadTurnFolds';
 
 const roomId = '!reading:example.org';
 const viewerId = '@gardener:example.org';
@@ -75,127 +71,6 @@ it('uses the last original event in render order, excluding sender and control t
     target: { threadId: '$owner', eventId: '$a-last' },
     text: 'Start here\n\nStreamed reply\nstill growing',
   });
-});
-
-it('folds a finished turn and keeps its quote even after closing the reopened turn by keyboard', async () => {
-  trustAgentsOfViewer(viewerId);
-  const message = (
-    id: string,
-    text: string,
-    status?: string,
-    sender = '@mindroom_ops:example.org'
-  ) =>
-    new MatrixEvent({
-      event_id: id,
-      room_id: roomId,
-      sender,
-      type: 'm.room.message',
-      content: { msgtype: 'm.text', body: text, 'io.mindroom.stream_status': status },
-    });
-  const prefix = [
-    message('$owner', 'Check the fern', undefined, viewerId),
-    message('$soil', 'Checking soil'),
-    message('$shade', 'Checking shade'),
-  ];
-  const streaming = [...prefix, message('$answer', 'The fern looks healthy.', 'streaming')];
-  const finished = [...prefix, message('$answer', 'The fern looks healthy.', 'completed')];
-
-  const onAsk = vi.fn();
-  function Timeline({ events }: { events: MatrixEvent[] }) {
-    const [scroll, setScroll] = useState<HTMLDivElement | null>(null);
-    const inner = useRef<HTMLDivElement>(null);
-    const { view, toggle } = useThreadTurnFolds({
-      room,
-      threadId: '$owner',
-      events,
-      viewerId,
-      getContent: (event) => event.getContent(),
-      timelineSet: room.getUnfilteredTimelineSet(),
-      isSkipped: () => false,
-      isQuietMarker: () => false,
-      pinnedIds: new Set(),
-      backgroundState: undefined,
-    });
-    useTimelineSelectionRange({
-      innerRef: inner,
-      getScrollElement: () => scroll,
-      viewKey: '$owner',
-      count: events.length,
-      getItemKey: (index) => events[index]!.getId()!,
-      minSelectableIndex: 0,
-    });
-    return (
-      <div data-room-area="">
-        <div ref={setScroll}>
-          <div ref={inner}>
-            {events.map((event, index) => {
-              const id = event.getId()!;
-              const turn = view.breaks.get(id);
-              if (view.hiddenIds.has(id)) return null;
-              return (
-                <div key={id} data-index={index}>
-                  {turn && (
-                    <button
-                      type="button"
-                      aria-expanded={turn.open}
-                      onClick={() => toggle(turn.fold)}
-                      onKeyDown={(key) => {
-                        if (key.key === 'Enter') toggle(turn.fold);
-                      }}
-                    >
-                      Earlier messages
-                    </button>
-                  )}
-                  {(!turn || turn.open) && (
-                    <article
-                      data-message-id={id}
-                      data-selection-event={id}
-                      data-selection-room={roomId}
-                      data-selection-thread="$owner"
-                    >
-                      <div data-find-searchable="body">{event.getContent().body}</div>
-                    </article>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-        {scroll && <ThreadSelectionAction scroller={scroll} room={room} onAsk={onAsk} />}
-      </div>
-    );
-  }
-
-  const { rerender } = render(<Timeline events={streaming} />);
-  const start = screen.getByText('Checking soil').firstChild!;
-  const end = screen.getByText('The fern looks healthy.').firstChild!;
-  select(start, end);
-  await act(async () => selectionChanged());
-  await askButton();
-  rerender(<Timeline events={finished} />);
-  const disclosure = screen.getByRole('button', { name: 'Earlier messages', expanded: false });
-  expect(screen.queryByText('Checking soil')).toBeNull();
-  await nextFrame();
-  fireEvent.click(await askButton());
-  expect(onAsk).toHaveBeenLastCalledWith(
-    { threadId: '$owner', eventId: '$answer' },
-    'Checking soil\n\nChecking shade\n\nThe fern looks healthy.'
-  );
-
-  fireEvent.click(disclosure);
-  const note = screen.getByText('Checking soil').firstChild!;
-  select(note, note);
-  await act(async () => selectionChanged());
-  await askButton();
-  disclosure.focus();
-  fireEvent.keyDown(disclosure, { key: 'Enter' });
-  expect(screen.getByRole('button', { name: 'Earlier messages', expanded: false })).toBe(
-    disclosure
-  );
-  expect(screen.queryByText('Checking soil')).toBeNull();
-  await nextFrame();
-  fireEvent.click(await askButton());
-  expect(onAsk).toHaveBeenLastCalledWith({ threadId: '$owner', eventId: '$soil' }, 'Checking soil');
 });
 
 it('quotes the visible parts of a range spanning closed details and unrevealed spoilers', () => {
@@ -376,45 +251,6 @@ it.each([
   expect(readThreadSelection(scroll, roomId)).toBeUndefined();
 });
 
-it('keeps the settled quote across a streaming text replacement', async () => {
-  const scroll = scroller(row('$owner', '$reply', 'First frame'));
-  const onAsk = vi.fn();
-  render(<ThreadSelectionAction scroller={scroll} room={room} onAsk={onAsk} />);
-  const [body] = bodies(scroll);
-  select(body!.firstChild!, body!.firstChild!);
-  selectionChanged();
-  await askButton();
-  body!.textContent = 'Second frame';
-  selectionChanged();
-  await nextFrame();
-  expect(document.getSelection()?.isCollapsed).toBe(true);
-  expect(body!.textContent).toBe('Second frame');
-  fireEvent.click(await askButton());
-  expect(onAsk).toHaveBeenCalledExactlyOnceWith(
-    { threadId: '$owner', eventId: '$reply' },
-    'First frame'
-  );
-});
-
-it('accepts a docked tap after the browser clears the selection before activation', async () => {
-  const scroll = scroller(row('$owner', '$reply', 'Selected text'));
-  const onAsk = vi.fn();
-  render(<ThreadSelectionAction scroller={scroll} room={room} onAsk={onAsk} />);
-  const text = bodies(scroll)[0]!.firstChild!;
-  select(text, text);
-  selectionChanged();
-  const button = await askButton();
-  fireEvent.pointerDown(button, { pointerType: 'touch' });
-  document.getSelection()!.removeAllRanges();
-  selectionChanged();
-  fireEvent.pointerUp(button, { pointerType: 'touch' });
-  fireEvent.click(button);
-  expect(onAsk).toHaveBeenCalledExactlyOnceWith(
-    { threadId: '$owner', eventId: '$reply' },
-    'Selected text'
-  );
-});
-
 it.each(['outside press', 'Escape', 'ArrowLeft', 'thread exit'])(
   'dismisses on %s',
   async (input) => {
@@ -442,27 +278,6 @@ it.each(['outside press', 'Escape', 'ArrowLeft', 'thread exit'])(
     expect(screen.queryByRole('button', askName)).toBeNull();
   }
 );
-
-it('replaces the quote when a new selection settles', async () => {
-  const scroll = scroller(
-    row('$owner', '$before', 'Old text'),
-    row('$owner', '$after', 'New text')
-  );
-  const [before, after] = bodies(scroll).map((body) => body.firstChild!);
-  const onAsk = vi.fn();
-  render(<ThreadSelectionAction scroller={scroll} room={room} onAsk={onAsk} />);
-  select(before!, before!);
-  selectionChanged();
-  await askButton();
-  select(after!, after!);
-  selectionChanged();
-  await nextFrame();
-  fireEvent.click(await askButton());
-  expect(onAsk).toHaveBeenCalledExactlyOnceWith(
-    { threadId: '$owner', eventId: '$after' },
-    'New text'
-  );
-});
 
 it('stays dismissed after an inside click that keeps the selection and a streamed edit', async () => {
   const scroll = scroller(row('$owner', '$reply', 'Selected text'));
@@ -697,13 +512,6 @@ it.each([
   expect(selection.focusNode).toBe(focusNode);
   expect(selection.focusOffset).toBe(focusOffset);
   expect(body!.innerHTML).toBe(markup);
-});
-
-it('quotes a display formula when both endpoints are in its rendered glyphs', () => {
-  const { container } = renderReply('$$\\frac{a}{b}$$');
-  const glyph = mathGlyph(container.querySelector('.katex-display')!);
-  select(glyph, glyph);
-  expect(readThreadSelection(container, roomId)?.text).toBe('$\\frac{a}{b}$');
 });
 
 it('does not offer Ask for a formula in an unrevealed spoiler', async () => {

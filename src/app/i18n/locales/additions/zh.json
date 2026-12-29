@@ -3227,6 +3227,7 @@
     "forking": "草稿 · 在下方发送消息以开始此分支",
     "continueInNewThread": "发送第一条消息以创建分支…",
     "forkCount_other": "{{count}} 个分支",
+    "sideQuestionCount_other": "{{count}} 个旁支问题",
     "forkedFromInRoom": "分支自 {{room}} 中的 {{title}}",
     "forkedFromAnotherRoom": "分支自其他房间",
     "forkingIntoRoom": "草稿 · 在下方发送消息以分支到 {{room}}",

@@ -42,9 +42,20 @@ function ForkEntry({ room, fork, onOpen }: { room: Room; fork: ThreadFork; onOpe
  * "2 forks" under the message a thread was forked at, beside its reactions. Its menu lists each
  * fork with its title and when it was made, and opens the one chosen.
  */
-export function ThreadForksChip({ room, forks }: { room: Room; forks: ThreadFork[] }) {
+export function ThreadForksChip({
+  room,
+  forks,
+  onOpen,
+}: {
+  room: Room;
+  forks: ThreadFork[];
+  onOpen?: (threadId: string) => void;
+}) {
   const { t } = useTranslation();
   const { navigateRoomThread } = useRoomNavigate();
+  const label = t(onOpen ? 'threadFork.sideQuestionCount' : 'threadFork.forkCount', {
+    count: forks.length,
+  });
   const [anchor, setAnchor] = useState<RectCords>();
   // A click outside or Escape closes it; the trap then lets the click through.
   const closeMenu = () => {
@@ -61,12 +72,12 @@ export function ThreadForksChip({ room, forks }: { room: Room; forks: ThreadFork
         aria-expanded={anchor !== undefined}
         data-thread-forks-chip
         // Never flush under the message, as the thread badge keeps off it.
-        style={{ marginBlockStart: config.space.S200 }}
+        style={{ marginBlockStart: config.space.S200, ...(onOpen && { alignSelf: 'flex-start' }) }}
         onClick={(evt) => setAnchor(evt.currentTarget.getBoundingClientRect())}
       >
         <Icon size="100" src={ForkIcon} aria-hidden="true" />
         <Text as="span" size="L400">
-          {t('threadFork.forkCount', { count: forks.length })}
+          {label}
         </Text>
       </button>
       {anchor && (
@@ -84,7 +95,7 @@ export function ThreadForksChip({ room, forks }: { room: Room; forks: ThreadFork
                 escapeDeactivates: closeMenu,
               }}
             >
-              <Menu role="menu" aria-label={t('threadFork.forkCount', { count: forks.length })}>
+              <Menu role="menu" aria-label={label}>
                 <MenuGroup>
                   {forks.map((fork) => (
                     <ForkEntry
@@ -93,9 +104,11 @@ export function ThreadForksChip({ room, forks }: { room: Room; forks: ThreadFork
                       fork={fork}
                       onOpen={() => {
                         setAnchor(undefined);
-                        navigateRoomThread(room.roomId, fork.threadId, undefined, {
-                          preserveOverviewOrigin: true,
-                        });
+                        if (onOpen) onOpen(fork.threadId);
+                        else
+                          navigateRoomThread(room.roomId, fork.threadId, undefined, {
+                            preserveOverviewOrigin: true,
+                          });
                       }}
                     />
                   ))}

@@ -16,6 +16,7 @@ import {
   allowBackgroundJobsState,
   joinRoom,
   matrixFetch,
+  postReadReceipt,
   publishActiveRuns,
   redactEvent,
   registerAgentAccount,
@@ -34,8 +35,18 @@ const edit = (id: string, body: string, status = 'streaming') => ({
   'm.relates_to': { rel_type: 'm.replace', event_id: id },
   'm.new_content': { msgtype: 'm.text', body, 'io.mindroom.stream_status': status },
 });
-const shot = async (page: Page, name: string) => {
-  if (process.env.ASK_SIDE_SHOTS) await page.screenshot({ path: `a1-shots/${name}.png` });
+const shots = async (page: Page, name: string) => {
+  const destination = process.env.ASK_SIDE_SHOTS;
+  if (!destination) return;
+  const device = (page.viewportSize()?.width ?? 1280) < 600 ? 'phone' : 'desktop';
+  for (const colorScheme of ['dark', 'light'] as const) {
+    await page.emulateMedia({ colorScheme });
+    await expect(page.locator(`[data-theme-kind="${colorScheme}"]`).first()).toBeVisible();
+    await page.screenshot({
+      path: join(destination, `${device}-${colorScheme}-${name}.png`),
+      animations: 'disabled',
+    });
+  }
 };
 const replyTo = (rootId: string, body: string) => ({
   msgtype: 'm.text',
@@ -161,14 +172,6 @@ test('asks in the main column and returns to the parent', async ({ page }) => {
   await selectBody(streaming);
   const askAction = action(page);
   await expect(askAction).toBeVisible();
-  await shot(page, 'desktop-light-action');
-  await yieldShot(page, 'desktop');
-  if (process.env.ASK_SIDE_SHOTS) {
-    await page.emulateMedia({ colorScheme: 'dark' });
-    await expect(page.locator('[data-theme-kind="dark"]').first()).toBeVisible();
-    await shot(page, 'desktop-dark-action');
-    await page.emulateMedia({ colorScheme: 'light' });
-  }
   const selectedText = () => page.evaluate(() => window.getSelection()?.toString());
   expect(await selectedText()).toBe(streamText);
   await row(parent(page), replyId).locator('time').click();
@@ -207,7 +210,7 @@ test('asks in the main column and returns to the parent', async ({ page }) => {
   await expect(ask.locator('blockquote')).toHaveText(growing);
   await expect(ask).toBeFocused();
   await expect(side(page)).toHaveCount(0);
-  await shot(page, 'desktop-after-ask');
+  await shots(page, 'draft');
   await parent(page).getByRole('button', { name: 'Back', exact: true }).click();
   await expect(composer(parent(page))).toHaveText('Keep this parent draft');
   await openMessageMenu(page, row(parent(page), replyId), 'fern', false);
@@ -486,11 +489,6 @@ test('keeps an encrypted fork draft in memory until reload', async ({ page }) =>
   expect(await stored()).toContain('An ordinary follow-up');
 });
 
-const yieldShot = async (page: Page, name: string) => {
-  const dir = process.env.ASK_SIDE_YIELD_SHOTS;
-  if (dir) await page.screenshot({ path: join(dir, `${name}.png`) });
-};
-
 // The English pill misses Ask by 1px at 100%; 110% is the next Page Zoom step.
 for (const [locale, zoom, lessLabel, fullLabel, askLabel, jumpLabel] of [
   ['en', 110, 'Show less', 'Show full message', 'Ask on the side', 'Jump to Latest'],
@@ -571,19 +569,11 @@ for (const [locale, zoom, lessLabel, fullLabel, askLabel, jumpLabel] of [
         'the sticky pill must not be hit-testable under Ask'
       ).toBe(false);
       await expect(less).toBeHidden();
-      if (locale === 'en' && process.env.ASK_SIDE_YIELD_SHOTS) {
-        await yieldShot(page, 'phone-light');
-        await page.emulateMedia({ colorScheme: 'dark' });
-        await expect(page.locator('[data-theme-kind="dark"]').first()).toBeVisible();
-        await yieldShot(page, 'phone-dark');
-        await page.emulateMedia({ colorScheme: 'light' });
-      }
       // Dismiss by tapping outside Ask; Escape has its own focus-composer shortcut.
       await body(thread, tall).tap({ position: { x: 160, y: 80 }, timeout: 10_000 });
       await expect(ask).toHaveCount(0);
       await expect(less).toBeVisible();
       expect(await bounds(less)).toEqual(initial);
-      if (locale === 'en') await yieldShot(page, 'show-less-restored');
       await less.tap({ timeout: 10_000 });
       await expect(more).toBeVisible();
       await expect(more).toHaveAttribute('aria-expanded', 'false');
@@ -888,23 +878,69 @@ test.describe('on a touch phone', () => {
     expect(new URL(page.url()).searchParams.has('forkAt')).toBe(false);
   });
 
-  for (const colorScheme of ['light', 'dark'] as const) {
-    test(`taps the docked action after native selection clears (${colorScheme})`, async ({
+  test('taps the docked action after native selection clears', async ({ page }) => {
+    test.setTimeout(240_000);
+    const { replyId } = await setup(page);
+    await selectBody(body(parent(page), replyId));
+    await expect(action(page)).toBeVisible();
+    await page.evaluate(() => window.getSelection()?.removeAllRanges());
+    await expect(action(page)).toBeVisible();
+    await action(page).tap({ timeout: 10_000 });
+    await expect(composer(parent(page)).locator('blockquote')).toHaveText(streamText);
+    await expect(side(page)).toHaveCount(0);
+    await shots(page, 'draft');
+  });
+});
+
+for (const phone of [false, true]) {
+  test.describe(`side questions in Compact (${phone ? 'phone' : 'desktop'})`, () => {
+    if (phone) test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    test('groups a read side question and restores its card for an unread answer', async ({
       page,
     }) => {
       test.setTimeout(240_000);
-      await page.emulateMedia({ colorScheme });
-      const { replyId } = await setup(page);
-      await selectBody(body(parent(page), replyId));
-      await expect(action(page)).toBeVisible();
-      await shot(page, `phone-${colorScheme}-action`);
-      await page.evaluate(() => window.getSelection()?.removeAllRanges());
-      await expect(action(page)).toBeVisible();
-      await action(page).tap({ timeout: 10_000 });
-      const quote = composer(parent(page)).locator('blockquote');
-      await expect(quote).toHaveText(streamText);
-      await expect(side(page)).toHaveCount(0);
-      await shot(page, `phone-${colorScheme}-after-ask`);
+      const { rootId, replyId, owner, roomId, agentMessage } = await setup(page);
+      const fork = await sendRoomMessage(homeserver, owner.accessToken, roomId, {
+        msgtype: 'm.text',
+        body: question,
+        'io.mindroom.fork': { thread_id: rootId, event_id: replyId, kind: 'side' },
+      });
+      const first = await agentMessage(replyTo(fork, 'A bird’s nest fern would do nicely.'));
+      await postReadReceipt(homeserver, owner.accessToken, roomId, first, fork);
+      await postReadReceipt(homeserver, owner.accessToken, roomId, fork);
+      await page.goto(`/home/${encodeURIComponent(roomId)}/`);
+      await setRoomCompact(page, true);
+      const list = page.locator('[data-compact-room-view]');
+      const parentCard = list.locator(`[data-thread-root-id="${rootId}"]`);
+      const forkCard = list.locator(`[data-thread-root-id="${fork}"]`);
+      const chip = list.getByRole('button', { name: '1 side question', exact: true });
+      await expect(parentCard).toBeVisible();
+      await expect(chip).toBeVisible();
+      await expect(forkCard).toHaveCount(0);
+      await shots(page, 'grouped');
+      await chip.click();
+      const menu = page.getByRole('menu', { name: '1 side question' });
+      await expect(menu).toBeVisible();
+      await shots(page, 'grouped-menu');
+      await menu.locator(`[data-fork-thread-id="${fork}"]`).click();
+      await expect(body(parent(page), first)).toBeVisible();
+      await parent(page).getByRole('button', { name: 'Back', exact: true }).click();
+      await expect(chip).toBeVisible();
+      const latest = await agentMessage(replyTo(fork, 'Set it on the north-facing windowsill.'));
+      await expect(forkCard).toHaveAttribute('data-thread-unread', 'true');
+      await expect(chip).toHaveCount(0);
+      await shots(page, 'unread');
+      const read = page.waitForResponse(
+        (response) =>
+          response.ok() &&
+          response.request().method() === 'POST' &&
+          response.url().endsWith(`/receipt/m.read/${encodeURIComponent(latest)}`)
+      );
+      await forkCard.click();
+      await expect(body(parent(page), latest)).toBeInViewport();
+      await read;
+      await parent(page).getByRole('button', { name: 'Back', exact: true }).click();
+      await expect(chip).toBeVisible();
     });
-  }
-});
+  });
+}

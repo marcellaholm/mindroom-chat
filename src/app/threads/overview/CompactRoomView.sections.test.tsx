@@ -4,6 +4,7 @@ import { Profiler } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDefaultRoomThreadFilterState } from '../../event-store/threads/roomThreadOverviewModel';
+import { threadForkContent } from '../../event-store/threads/threadFork';
 import { getRoomPinnedEventIds, setRoomEventPinned } from '../../event-store/threads/threadPinning';
 import type { CompactThreadCardViewModel, ThreadRecord } from '../../event-store/threads/types';
 import { ShortcutRoot } from '../../shell/shortcuts/ShortcutRoot';
@@ -124,6 +125,7 @@ vi.mock('../ThreadActionsMenu', () => ({
     </button>
   ),
 }));
+vi.mock('../../navigation/useRoomNavigate', () => ({ useRoomNavigate: () => ({}) }));
 vi.mock('../../i18n/useRelativeTime', () => ({ useRelativeTime: () => '' }));
 vi.mock('./ThreadCardDetails', () => ({ ThreadCardDetails: () => null }));
 vi.mock('react-i18next', () => ({
@@ -233,6 +235,70 @@ afterEach(() => {
   clearCompactRoomSectionsStore(ME);
   localStorage.clear();
 });
+
+it.each([false, true])(
+  'groups only quiet side questions with a displayed parent (columns: %s)',
+  (columns) => {
+    const question = '$side-question';
+    const root = new MatrixEvent({
+      event_id: question,
+      room_id: ROOM_ID,
+      type: EventType.RoomMessage,
+      sender: ME,
+      content: {
+        msgtype: 'm.text',
+        body: 'Use cedar?',
+        ...threadForkContent({ threadId: '$a', eventId: '$a', kind: 'side' }),
+      },
+    });
+    roots.set(question, root);
+    onTestFinished(() => {
+      roots.delete(question);
+    });
+    const draw = (
+      parent: 'shown' | 'folded' | 'filtered' | 'resolved',
+      status: Partial<ThreadRecord['status']> = {}
+    ) => {
+      const ids = parent === 'filtered' ? [question, '$job'] : ['$a', question, '$job'];
+      const entries = ids.map((threadRootId) =>
+        makeSpaceThreadEntry({ roomId: ROOM_ID, threadRootId })
+      );
+      const records = new Map(
+        entries.map(({ threadRootId, threadRecord }) => [threadRootId, threadRecord])
+      );
+      Object.assign(records.get(question)!.status, status);
+      if (parent === 'resolved') records.get('$a')!.status.isResolved = true;
+      state.sections = [
+        { id: 'needsYou', rootIds: ids.filter((id) => id !== '$a' || parent !== 'folded') },
+        ...(parent === 'folded' ? [{ id: 'done' as const, rootIds: ['$a'] }] : []),
+      ];
+      return view(ids, true, room, undefined, columns, false, records);
+    };
+    const viewState = render(draw('shown'));
+    const card = (id: string) =>
+      viewState.container.querySelector<HTMLButtonElement>(`[data-thread-root-id="${id}"]`);
+    expect(card(question)).toBeNull();
+    expect(screen.getByRole('button', { name: 'threadFork.sideQuestionCount' })).toBeTruthy();
+    act(() => {
+      focusCompactCard(card('$a')!);
+    });
+    fireEvent.keyDown(card('$a')!, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(card('$job'));
+    for (const status of [
+      { isUnread: true },
+      { isStreaming: true },
+      { hasWaitingSignal: true },
+      { hasFailedSend: true },
+    ]) {
+      viewState.rerender(draw('shown', status));
+      expect(card(question)).not.toBeNull();
+    }
+    for (const parent of ['folded', 'filtered', 'resolved'] as const) {
+      viewState.rerender(draw(parent));
+      expect(card(question)).not.toBeNull();
+    }
+  }
+);
 
 describe('Compact order while scanning with the mouse', () => {
   const ids = ['$a', '$b', '$c'];

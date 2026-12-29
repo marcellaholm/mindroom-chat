@@ -43,6 +43,9 @@ import {
   type CompactThreadSection,
   type CompactThreadSectionId,
 } from './compactThreadSections';
+import type { ThreadFork } from '../fork/useThreadForks';
+import { parseThreadForkRef } from '../../matrix/protocol/threadFork';
+import { useWaitingThreadIds } from '../cross-room/useWaitingSignals';
 import { ThreadCardDetails } from './ThreadCardDetails';
 import type { CompactBodyCards } from './useCompactBodyCards';
 import { useCompactListLayout } from './useCompactListLayout';
@@ -54,8 +57,63 @@ type CardInteraction = {
   pinned: boolean;
   menuOpen: boolean;
   viewModel?: CompactThreadCardViewModel;
+  sideQuestions?: ThreadFork[];
   openMenu: (menu: ThreadActionsMenuState) => void;
 };
+
+function useCompactSideQuestions(
+  room: Room | undefined,
+  rows: readonly string[],
+  getRecord: (id: string) => ThreadRecord | undefined
+) {
+  const candidates = useMemo(() => {
+    const forks = new Map<string, ThreadFork & { parentId: string }>();
+    if (!room) return forks;
+    const displayed = new Set(rows);
+    const root = (id: string) => room.getThread?.(id)?.rootEvent ?? room.findEventById?.(id);
+    for (const id of rows) {
+      const status = getRecord(id)?.status;
+      if (
+        !status ||
+        status.isUnread ||
+        status.isStreaming ||
+        status.hasBackgroundJob ||
+        status.hasBackgroundApproval ||
+        status.hasWaitingSignal ||
+        status.hasFailedSend ||
+        status.hasPendingSend
+      )
+        continue;
+      const event = root(id);
+      const ref = parseThreadForkRef(event?.getOriginalContent?.());
+      if (!event || ref?.kind !== 'side' || (ref.roomId && ref.roomId !== room.roomId)) continue;
+      const parent = displayed.has(ref.threadId) && getRecord(ref.threadId);
+      if (parent && !parent.status.isResolved && root(ref.threadId)) {
+        forks.set(id, { parentId: ref.threadId, threadId: id, ts: event.getTs() });
+      }
+    }
+    return forks;
+  }, [getRecord, room, rows]);
+  const ids = useMemo(() => [...candidates.keys()], [candidates]);
+  const waiting = useWaitingThreadIds(room, room?.client, room?.myUserId, ids);
+  return useMemo(() => {
+    const groups = new Map<string, ThreadFork[]>();
+    const hidden = new Map<string, boolean>();
+    const group = (id: string): boolean => {
+      const known = hidden.get(id);
+      if (known !== undefined) return known;
+      const fork = candidates.get(id);
+      // Visiting a cycle leaves a card visible; no child is grouped under a hidden card.
+      hidden.set(id, false);
+      if (!fork || waiting.has(id) || group(fork.parentId) || groups.has(id)) return false;
+      groups.set(fork.parentId, [...(groups.get(fork.parentId) ?? []), fork]);
+      hidden.set(id, true);
+      return true;
+    };
+    ids.forEach(group);
+    return { groups, keep: (id: string) => !hidden.get(id) };
+  }, [candidates, ids, waiting]);
+}
 
 type CompactThreadListShellProps = {
   variant: 'room' | 'page';
@@ -380,12 +438,20 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
   const emptyNeedsYouLabel = emptyCopyReady
     ? t(props.emptyNeedsYouFiltered ? 'threadNav.emptyNeedsYouFiltered' : 'threadNav.emptyNeedsYou')
     : undefined;
+  // Group only once the room's filters, limits, held order and folds choose the visible rows.
+  const { groups, keep } = useCompactSideQuestions(room, shownRows, props.getRecord);
+  const [visibleRows, layoutSections, layoutTiers] = useMemo(() => {
+    if (!groups.size) return [shownRows, heldSections, tiers] as const;
+    const filter = <T extends { rootIds: readonly string[] }>(sections?: readonly T[]) =>
+      sections?.map((section) => ({ ...section, rootIds: section.rootIds.filter(keep) }));
+    return [shownRows.filter(keep), filter(heldSections), filter(tiers)] as const;
+  }, [groups, heldSections, keep, shownRows, tiers]);
   const flatGroups = useCallback(
     (now: number | undefined, stale?: CompactStaleBoundary) =>
-      tiers
-        ? compactListBlockGroups(tiers, getActivityTs, now, stale)
-        : listedTimeBandBlockGroups(shownRows, getActivityTs, now),
-    [getActivityTs, shownRows, tiers]
+      layoutTiers
+        ? compactListBlockGroups(layoutTiers, getActivityTs, now, stale)
+        : listedTimeBandBlockGroups(visibleRows, getActivityTs, now),
+    [getActivityTs, visibleRows, layoutTiers]
   );
   const roomStaleCleanup = props.staleCleanup;
   const staleScopeIds = props.scopeStaleCleanup ? itemIds : undefined;
@@ -406,7 +472,7 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
       staleCleanup,
       needsYouActivityTs: columnNeedsYouActivityTs ?? liveNeedsYouActivityTs,
       countSections: sections,
-      layoutSections: heldSections,
+      layoutSections,
       columnsShown,
       folded,
       pins,
@@ -439,6 +505,7 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
         menuOpen: menuKey === id,
         openMenu,
         viewModel,
+        sideQuestions: groups.get(id),
       }),
   };
   return (
@@ -447,7 +514,7 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
       className={props.hostClassName ?? css.Host}
       data-compact-room-list={variant === 'room' ? '' : undefined}
     >
-      {columnsShown && heldSections ? (
+      {columnsShown && layoutSections ? (
         <CompactRoomColumnsBody
           variant={variant}
           scopeKey={scopeKey}
@@ -458,7 +525,7 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
           focusRequest={props.focusRequest}
           pinError={props.pinError}
           notice={notice}
-          sections={heldSections}
+          sections={layoutSections}
           sectionOrder={sectionOrder}
           folded={folded}
           sectionCounts={sectionCounts}
@@ -495,7 +562,7 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
           countPending={props.countPending}
           emptyNeedsYouLabel={emptyNeedsYouLabel}
           bucketMotion={bucketMotion}
-          shownRows={shownRows}
+          shownRows={visibleRows}
           pinnedIds={tiers?.find(({ id }) => id === 'pinned')?.rootIds ?? pinnedIds}
           filterBarShown={props.filterBarShown}
           menuProtectedId={menuKey}

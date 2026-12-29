@@ -3326,6 +3326,8 @@
     "continueInNewThread": "Send first message to create fork…",
     "forkCount_one": "{{count}} fork",
     "forkCount_other": "{{count}} forks",
+    "sideQuestionCount_one": "{{count}} side question",
+    "sideQuestionCount_other": "{{count}} side questions",
     "forkedFromInRoom": "Forked from {{title}} in {{room}}",
     "forkedFromAnotherRoom": "Forked from another room",
     "forkingIntoRoom": "Draft · send a message below to fork into {{room}}",

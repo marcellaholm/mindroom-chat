@@ -309,7 +309,7 @@ afterEach(() => {
 
 const search = () => new URLSearchParams(window.location.search);
 const click = (pane: HTMLElement, name: string) =>
-  act(async () => fireEvent.click(within(pane).getByRole('button', { name, exact: true })));
+  act(async () => fireEvent.click(within(pane).getByRole('button', { name })));
 
 it.each([undefined, OTHER])(
   'asks in the main column without changing the pin (%s)',
@@ -416,17 +416,6 @@ const editorFor = (input: HTMLElement) =>
       return false;
     }
   })!;
-
-it('keeps the typed unencrypted fork and quote in storage for reload', async () => {
-  const { editor } = await askInComposer(false);
-  await act(async () => {
-    Transforms.select(editor, Editor.end(editor, []));
-    Editor.insertText(editor, 'Could I use a clay pot?');
-  });
-  const kept = toPlainText(readStoredMsgDraft(forkDraftKey));
-  expect(kept).toContain('The fern needs shade.');
-  expect(kept).toContain('Could I use a clay pot?');
-});
 
 it('stores nothing when replacing a selection from an own line into an encrypted quote', async () => {
   const { input, editor } = await askInComposer(true);

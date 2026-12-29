@@ -3326,6 +3326,8 @@
     "continueInNewThread": "Erste Nachricht senden, um Abzweigung zu erstellen…",
     "forkCount_one": "{{count}} Abzweigung",
     "forkCount_other": "{{count}} Abzweigungen",
+    "sideQuestionCount_one": "{{count}} Nebenfrage",
+    "sideQuestionCount_other": "{{count}} Nebenfragen",
     "forkedFromInRoom": "Abgezweigt von {{title}} in {{room}}",
     "forkedFromAnotherRoom": "Aus einem anderen Raum abgezweigt",
     "forkingIntoRoom": "Entwurf · Sende unten eine Nachricht, um nach {{room}} abzuzweigen",
