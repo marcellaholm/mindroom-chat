@@ -8546,7 +8546,7 @@
       "question": "How do I start a voice call?"
     },
     {
-      "answer": "Go to Settings → Chats → “Voice input buttons”. Open the choice menu and pick “Both”, “Voice messages only”, “Dictation only”, or “Neither”. This changes the buttons shown for your account, not the shortcuts or where dictation is transcribed.",
+      "answer": "Go to Settings → Chats → “Voice input buttons”. Open the menu and choose which buttons to show. This changes the buttons shown for your account, not the shortcuts or where dictation is transcribed.",
       "group": "messages",
       "id": "voice-input-buttons",
       "keywords": [
