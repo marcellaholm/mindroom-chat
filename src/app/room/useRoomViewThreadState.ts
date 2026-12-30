@@ -369,13 +369,15 @@ export const useRoomViewThreadState = ({
         returnsToRoom,
         returnsToOverview,
       } = resolveThreadExit();
-      if (destinationSource || exitTarget?.returnToForkSource) {
+      const toForkSource = !!exitTarget?.returnToForkSource;
+      if (destinationSource || (toForkSource && !exitTarget.useRecordedExit)) {
         // Keep the original entry's URL, state, and composer rather than reconstructing a route.
         window.history.back();
         return;
       }
-      // The room itself (with no thread open in it) or the All Threads overview that opened it.
-      if (!originPath || (!returnsToRoom && !returnsToOverview)) {
+      // The room itself (with no thread open in it), the All Threads overview that opened it, or
+      // the source of a side question that a swipe restored over an older copy of itself.
+      if (!originPath || (!returnsToRoom && !returnsToOverview && !toForkSource)) {
         toRoom();
         return;
       }
