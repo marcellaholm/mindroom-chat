@@ -11,14 +11,15 @@ import {
 
 /**
  * Opens a fork draft at `ref` in `targetRoomId ?? room.roomId` (`threadForkPath`). Its back button
- * returns to where the fork was started.
+ * returns to where the fork was started. `hiddenPin` is the second thread a side question keeps
+ * hidden.
  */
 export const useStartThreadFork = (
   room: Room
-): ((ref: ThreadForkRef, targetRoomId?: string) => void) => {
+): ((ref: ThreadForkRef, targetRoomId?: string, hiddenPin?: string) => void) => {
   const { navigatePath, roomPath } = useRoomNavigate();
   return useCallback(
-    (ref: ThreadForkRef, targetRoomId?: string) => {
+    (ref: ThreadForkRef, targetRoomId?: string, hiddenPin?: string) => {
       const destRoomId = targetRoomId ?? room.roomId;
       navigateToRoomThread({
         roomId: destRoomId,
@@ -34,6 +35,7 @@ export const useStartThreadFork = (
                   state: withRoomThreadExitTargetState(opts?.state, {
                     ...exit,
                     returnToForkSource: true,
+                    hiddenPin,
                   }),
                 }
               : opts

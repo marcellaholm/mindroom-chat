@@ -333,6 +333,31 @@ it.each([undefined, OTHER])(
   }
 );
 
+it.each([
+  { pin: 'its hidden source', pick: REF.threadId, shown: undefined },
+  { pin: 'an unrelated thread', pick: OTHER, shown: OTHER },
+])('leaves the side pane alone with $pin pinned, also after sending', async ({ pick, shown }) => {
+  await openRoom({ pick });
+  const main = screen.getByTestId('thread-column');
+  const saved = localStorage.getItem(secondThreadStorageKey(ME));
+  const expectPane = () => {
+    const pane = screen.queryByTestId('second-thread-panel');
+    expect(pane && within(pane).getByTestId('live-timeline').textContent).toBe(shown ?? null);
+    expect(localStorage.getItem(secondThreadStorageKey(ME))).toBe(saved);
+  };
+  expectPane();
+  await click(main, 'Ask on the side');
+  expect(search().get('forkAt')).toBe(REF.eventId);
+  expectPane();
+  await click(main, 'Send message');
+  await waitFor(() => expect(search().get('threadId')).toBe(SENT_FORK));
+  expectPane();
+  // A question about the question still has the same thread hidden.
+  await click(main, 'Ask on the side');
+  expect(search().get('forkAt')).toBe(SENT_FORK);
+  expectPane();
+});
+
 it('checks unsaved edits before inserting the quote', async () => {
   const { store, unsaved } = await openRoom({ width: 480 });
   const main = screen.getByTestId('thread-column');
