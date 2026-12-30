@@ -301,6 +301,34 @@ it.each([false, true])(
   }
 );
 
+it.each([
+  { columns: false, section: 'quiet' },
+  { columns: false, section: 'done' },
+  { columns: true, section: 'quiet' },
+  { columns: true, section: 'done' },
+] as const)(
+  'groups a side question out of the folded $section section (columns: $columns)',
+  ({ columns, section }) => {
+    seedSideQuestion();
+    const ids = ['$a', sideQuestion, '$job'];
+    const draw = (rest: string[]) => {
+      state.sections = [
+        { id: 'needsYou', rootIds: ['$a'] },
+        { id: section, rootIds: [sideQuestion, ...rest] },
+      ];
+      return view(ids, true, room, undefined, columns, false, recordsFor(ids));
+    };
+    const { container, rerender } = render(draw([]));
+    const folded = () =>
+      container.querySelector(`[data-compact-${columns ? 'column' : 'section'}="${section}"]`);
+    expect(screen.getByRole('button', { name: 'threadFork.sideQuestionCount' })).toBeTruthy();
+    expect(folded()).toBeNull();
+    rerender(draw(['$job']));
+    expect(folded()?.querySelector('[data-workflow-count]')?.textContent).toBe('1');
+    expect(container.querySelector('[data-thread-root-id="$job"]')).toBeNull();
+  }
+);
+
 it.each([false, true])(
   'groups only quiet side questions with a displayed parent (columns: %s)',
   (columns) => {
@@ -345,6 +373,22 @@ it.each([false, true])(
     }
   }
 );
+
+it('gives a read side question its own card again when its snooze ends', () => {
+  vi.useFakeTimers();
+  seedSideQuestion();
+  const ids = ['$a', sideQuestion];
+  const records = recordsFor(ids);
+  Object.assign(records.get(sideQuestion)!.status, { snoozedUntilTs: Date.now() + 500 });
+  const { container } = render(view(ids, false, room, undefined, false, false, records));
+  const card = () => container.querySelector(`[data-thread-root-id="${sideQuestion}"]`);
+  expect(card()).toBeNull();
+  act(() => {
+    vi.advanceTimersByTime(500);
+  });
+  expect(card()).not.toBeNull();
+  expect(screen.queryByRole('button', { name: 'threadFork.sideQuestionCount' })).toBeNull();
+});
 
 describe('Compact order while scanning with the mouse', () => {
   const ids = ['$a', '$b', '$c'];
@@ -2195,9 +2239,9 @@ describe('a focus request on the mounted Compact room', () => {
     });
 
     it.each([
-      ['measured', new Map(large.map((id) => [id, {} as ThreadRecord])), false],
+      ['measured', recordsFor(large), false],
       ['still to be measured', new Map<string, ThreadRecord>(), false],
-      ['reader scrolled away', new Map(large.map((id) => [id, {} as ThreadRecord])), true],
+      ['reader scrolled away', recordsFor(large), true],
     ])(
       'handles a cleared filter revealing the addressed card (%s)',
       (_, records, scrolled) => {

@@ -19,7 +19,9 @@ import { motionAllowed } from '../../ui/listMotion';
 import { cueListFold } from '../../ui/listMotionFold';
 import type { ReportScrollViewport, ScrollAnchorMemory } from '../../ui/scrollAnchorMemory';
 import { getThreadPrimarySummaryText } from '../../event-store/threads/threadPresentation';
+import { getThreadRootCandidate } from '../../event-store/threads/threadUtils';
 import { subscribePendingThreadTags } from '../tags/threadTagPending';
+import { useSnoozeNow } from '../tags/useSnoozeNow';
 import {
   COMPACT_LIST_TIER_ORDER,
   compactListBlockGroups,
@@ -63,15 +65,21 @@ type CardInteraction = {
 
 function useCompactSideQuestions(
   room: Room | undefined,
-  rows: readonly string[],
+  sections: readonly CompactThreadSection[] | undefined,
+  shownRows: readonly string[],
   getRecord: (id: string) => ThreadRecord | undefined,
   pins: ReadonlySet<string>
 ) {
+  // A folded section's questions still belong in the menu of a parent that shows its card.
+  const rows = useMemo(
+    () => sections?.flatMap(({ rootIds }) => rootIds) ?? shownRows,
+    [sections, shownRows]
+  );
+  const now = useSnoozeNow(room ? rows.map((id) => getRecord(id)?.status.snoozedUntilTs) : []);
   const candidates = useMemo(() => {
     const forks = new Map<string, ThreadFork & { parentId: string }>();
     if (!room) return forks;
-    const displayed = new Set(rows);
-    const root = (id: string) => room.getThread?.(id)?.rootEvent ?? room.findEventById?.(id);
+    const displayed = new Set(shownRows);
     for (const id of rows) {
       const status = getRecord(id)?.status;
       if (
@@ -83,19 +91,21 @@ function useCompactSideQuestions(
         status.hasBackgroundApproval ||
         status.hasWaitingSignal ||
         status.hasFailedSend ||
-        status.hasPendingSend
+        status.hasPendingSend ||
+        // An unresolved question whose snooze ended was put off to be seen again.
+        (!status.isResolved && status.snoozedUntilTs !== undefined && status.snoozedUntilTs <= now)
       )
         continue;
-      const event = root(id);
+      const event = getThreadRootCandidate(room, id);
       const ref = parseThreadForkRef(event?.getOriginalContent?.());
       if (!event || ref?.kind !== 'side' || (ref.roomId && ref.roomId !== room.roomId)) continue;
       const parent = displayed.has(ref.threadId) && getRecord(ref.threadId);
-      if (parent && !parent.status.isResolved && root(ref.threadId)) {
+      if (parent && !parent.status.isResolved && getThreadRootCandidate(room, ref.threadId)) {
         forks.set(id, { parentId: ref.threadId, threadId: id, ts: event.getTs() });
       }
     }
     return forks;
-  }, [getRecord, pins, room, rows]);
+  }, [getRecord, now, pins, room, rows, shownRows]);
   const ids = useMemo(() => [...candidates.keys()], [candidates]);
   const waiting = useWaitingThreadIds(room, room?.client, room?.myUserId, ids);
   return useMemo(() => {
@@ -441,12 +451,29 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
     ? t(props.emptyNeedsYouFiltered ? 'threadNav.emptyNeedsYouFiltered' : 'threadNav.emptyNeedsYou')
     : undefined;
   // Group only once the room's filters, limits, held order and folds choose the visible rows.
-  const { groups, keep } = useCompactSideQuestions(room, shownRows, props.getRecord, pins);
+  const { groups, keep } = useCompactSideQuestions(
+    room,
+    heldSections,
+    shownRows,
+    props.getRecord,
+    pins
+  );
   const [visibleRows, layoutSections, layoutTiers, countSections] = useMemo(() => {
     if (!groups.size) return [shownRows, heldSections, tiers, sections] as const;
-    const filter = <T extends { rootIds: readonly string[] }>(sections?: readonly T[]) =>
-      sections?.map((section) => ({ ...section, rootIds: section.rootIds.filter(keep) }));
-    return [shownRows.filter(keep), filter(heldSections), filter(tiers), filter(sections)] as const;
+    // As in `buildCompactThreadSections`, only Open stays without a card.
+    const emptied = ({ id, rootIds }: { id: string; rootIds: readonly string[] }) =>
+      id !== 'needsYou' && rootIds.length > 0 && !rootIds.some(keep);
+    const filter = <T extends { id: string; rootIds: readonly string[] }>(groups?: readonly T[]) =>
+      groups?.flatMap((group) =>
+        emptied(group) ? [] : [{ ...group, rootIds: group.rootIds.filter(keep) }]
+      );
+    const gone = new Set(heldSections?.filter(emptied).map(({ id }) => sectionRowKey(id)));
+    return [
+      shownRows.filter((id) => keep(id) && !gone.has(id)),
+      filter(heldSections),
+      filter(tiers),
+      filter(sections),
+    ] as const;
   }, [groups, heldSections, keep, sections, shownRows, tiers]);
   const flatGroups = useCallback(
     (now: number | undefined, stale?: CompactStaleBoundary) =>

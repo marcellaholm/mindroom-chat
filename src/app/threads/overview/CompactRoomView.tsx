@@ -20,7 +20,6 @@ import { useHomeserverUnreachable } from '../../matrix/client/homeserverReachabi
 import type { ScrollAnchorMemory } from '../../ui/scrollAnchorMemory';
 import * as overlay from '../../ui/styles/RoomOverlay.css';
 import { useToggleThreadResolution } from '../tags/useRoomThreadTags';
-import { ThreadForksChip } from '../fork/ThreadForksChip';
 import { navigationIn } from './compactCardKeys';
 import type { CompactFocusRequest } from './compactFocusRequest';
 import { CompactRoomEmptyState, type CompactRoomEmptyStateConfig } from './CompactRoomEmptyState';
@@ -247,16 +246,7 @@ export function CompactRoomView({
             freeText={effectiveFilterState?.freeText}
             threadRecord={getRecord(rootId)}
             ignoredFilter={ignoredFilter}
-            attachment={
-              sideQuestions && (
-                <ThreadForksChip
-                  key="side"
-                  room={room}
-                  forks={sideQuestions}
-                  onOpen={handleCardClick}
-                />
-              )
-            }
+            sideQuestions={sideQuestions}
             pinned={pinned}
             canToggle={canToggle}
             canPin={pinning.canPin}

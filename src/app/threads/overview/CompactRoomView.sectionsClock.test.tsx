@@ -67,7 +67,13 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string) => key }),
 }));
 
-const room = { roomId: ROOM_ID, myUserId: ME, client: {} } as unknown as Room;
+const room = {
+  roomId: ROOM_ID,
+  myUserId: ME,
+  client: {},
+  getThread: () => null,
+  findEventById: () => undefined,
+} as unknown as Room;
 
 const record = (rootId: string, status: Partial<ThreadStatusSnapshot> = {}): ThreadRecord =>
   ({

@@ -25,6 +25,7 @@ import {
 } from '../helpers/matrix';
 import { openRoomPins, roomMoreOptions } from '../helpers/roomMenu';
 import { setRoomCompact } from '../helpers/roomViewSwitch';
+import { openThreadCardMenu } from '../helpers/threadCardMenu';
 
 const password = 'side-chat-test-password';
 const streamText = 'The fern needs shade.';
@@ -294,6 +295,32 @@ test('asks in the main column and returns to the parent', async ({ page }) => {
   await expect(side(page)).toHaveCount(0);
   await page.goto(ordinaryForkUrl);
   await expect(ask).toHaveText('Keep this ordinary fork draft');
+});
+
+test('keeps the side pane closed after expanding its thread and asking', async ({ page }) => {
+  test.setTimeout(240_000);
+  const { roomId, rootId, replyId } = await setup(page);
+  await page.goto(`/home/${encodeURIComponent(roomId)}/`);
+  await setRoomCompact(page, true);
+  const menu = await openThreadCardMenu(page, rootId);
+  await menu.getByRole('menuitem', { name: 'Open in second column' }).click();
+  await side(page).getByRole('button', { name: 'Expand', exact: true }).click();
+  const reply = body(parent(page), replyId);
+  await expect(reply).toBeVisible();
+  await expect(side(page)).toHaveCount(0);
+  await selectBody(reply);
+  await action(page).click();
+  const ask = composer(parent(page));
+  await expect(ask.locator('blockquote')).toHaveText(streamText);
+  await expect(ask).toBeFocused();
+  await expect(side(page)).toHaveCount(0);
+  await page.keyboard.insertText(question);
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(
+    (url) => !url.searchParams.has('forkAt') && url.searchParams.get('threadId') !== rootId
+  );
+  await expect(parent(page).getByText(question, { exact: true })).toBeVisible();
+  await expect(side(page)).toHaveCount(0);
 });
 
 test('sends a quoted /leave in a fork without leaving the room', async ({ page }) => {
@@ -968,6 +995,29 @@ for (const phone of [false, true]) {
       await expect(body(parent(page), latest)).toBeInViewport();
       await read;
       await parent(page).getByRole('button', { name: 'Back', exact: true }).click();
+      await expect(chip).toBeVisible();
+
+      // Resolved into the folded Done section, it stays in its parent's menu and out of the count.
+      await page
+        .getByRole('group', { name: 'Thread layout' })
+        .getByRole('button', { name: 'Group', exact: true })
+        .click();
+      const other = await sendRoomMessage(homeserver, owner.accessToken, roomId, {
+        msgtype: 'm.text',
+        body: 'Repot the moss',
+      });
+      for (const id of [fork, other])
+        await sendStateEvent(
+          homeserver,
+          owner.accessToken,
+          roomId,
+          'com.mindroom.thread.tags',
+          JSON.stringify([id, 'resolved']),
+          { set_by: owner.userId, set_at: new Date().toISOString() }
+        );
+      await expect(
+        list.locator('[data-compact-section="done"]').getByRole('button')
+      ).toHaveAccessibleName(/· 1$/);
       await expect(chip).toBeVisible();
     });
   });
