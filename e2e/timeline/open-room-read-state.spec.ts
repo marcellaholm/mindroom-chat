@@ -8,7 +8,15 @@ import {
 } from '@playwright/test';
 import { loginWithPassword } from '../helpers/auth';
 import { createRoom } from '../helpers/createRoom';
-import { joinRoom, matrixFetch, sendRoomMessage, type MatrixSession } from '../helpers/matrix';
+import {
+  joinRoom,
+  matrixFetch,
+  postReadReceipt,
+  sendRoomMessage,
+  sendStateEvent,
+  type MatrixSession,
+} from '../helpers/matrix';
+import { deferred } from '../helpers/threadHistory';
 import { launchWebKit, WEBKIT_EXECUTABLE } from '../helpers/webkit';
 import {
   DISPOSABLE_HOMESERVER as HOMESERVER,
@@ -287,12 +295,13 @@ const readOnFocus = async (page: Page, browserName: string) => {
     // eslint-disable-next-line no-await-in-loop
     await send(`Away message ${index}`);
   }
-  await expect(inTimeline(page, 'Away message 5:')).toBeVisible({
+  await expect(inTimeline(page, 'Away message 5:')).toBeInViewport({
     timeout: 30_000,
   });
   const whileAway = await badgeAndServer(page, reader, roomId, roomName);
   expect(receipts, 'receipts while the window is not focused').toEqual([]);
   expect(whileAway).toEqual({ badge: 5, server: 5 });
+  expect((await scrollArea(page)).gap).toBeLessThanOrEqual(2);
 
   // Back at the live edge, the five short messages are read and the line stays above the first.
   await refocusWindow(page);
@@ -303,6 +312,11 @@ const readOnFocus = async (page: Page, browserName: string) => {
   expect(await badgeAndServer(page, reader, roomId, roomName)).toEqual({ badge: 0, server: 0 });
   await shot(page, `${browserName}-refocus-five-read`);
   receipts.splice(0);
+
+  await page.reload();
+  await expect(inTimeline(page, 'Away message 5:')).toBeInViewport({ timeout: 60_000 });
+  expect(await badgeAndServer(page, reader, roomId, roomName)).toEqual({ badge: 0, server: 0 });
+  expect(receipts, 'receipts after reloading the room just read').toEqual([]);
 
   const sendReports = async (title: string) => {
     for (let index = 1; index <= 12; index += 1) {
@@ -374,6 +388,110 @@ const readOnFocus = async (page: Page, browserName: string) => {
   await expect.poll(() => serverCount(reader, roomId)).toBe(0);
   await expect.poll(() => sidebarCount(page, roomName)).toBe(0);
   expect(receipts, 'one receipt despite repeated focus notifications').toEqual(followUpReceipt);
+};
+
+/** A second Matrix session can read a main-only room while the browser is in older history. */
+const readAcrossClients = async (page: Page, browserName: string) => {
+  const reader = await registerAndLogin(`${browserName}_history_reader`);
+  const writer = await registerAndLogin(`${browserName}_history_writer`);
+  const roomName = `Quay Watch ${browserName} ${RUN}`;
+  const roomId = await createRoom(HOMESERVER, reader.accessToken, {
+    name: roomName,
+    invite: [writer.userId],
+  });
+  await joinRoom(HOMESERVER, writer.accessToken, roomId);
+  const send = (body: string) =>
+    sendRoomMessage(HOMESERVER, writer.accessToken, roomId, { msgtype: 'm.text', body });
+  const prior = await send('Last watch: the supply boat left at dusk.');
+  // Fill the default 20-event startup window without adding any visible messages or replies.
+  for (let index = 0; index < 20; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await sendStateEvent(HOMESERVER, reader.accessToken, roomId, 'org.example.quay_watch', '', {
+      index,
+    });
+  }
+  // The API session is separate from the device signed in by the browser below.
+  await postReadReceipt(HOMESERVER, reader.accessToken, roomId, prior, 'main');
+  let newest = '';
+  for (let index = 1; index <= 5; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    newest = await send(
+      [
+        `Watch report ${index}: the crew finished a circuit of the north quay.`,
+        'The tide gauge is back in service after its morning inspection.',
+        'Two barges are waiting for the fog to lift.',
+        'The replacement lines are in the west shed.',
+        'Leave enough space for the noon ferry to turn.',
+        'The next watch should check the lamp at the outer buoy.',
+      ].join('\n\n')
+    );
+  }
+
+  const older = deferred<void>();
+  await page.route(
+    (url) =>
+      decodeURIComponent(url.pathname).endsWith(`/rooms/${roomId}/messages`) &&
+      url.searchParams.get('dir') === 'b',
+    async (route) => {
+      await older.promise;
+      await route.continue();
+    }
+  );
+  const latest = inTimeline(page, 'Watch report 5:');
+  const jump = page.getByRole('button', { name: 'Jump to Unread', exact: true });
+  try {
+    await loginWithPassword(page, {
+      homeserver: HOMESERVER,
+      username: reader.username,
+      password: PASSWORD,
+    });
+    await parkPointer(page);
+    await blurWindow(page);
+    const receipts = recordReceipts(page, (id) => id);
+    await openPath(page, `/home/${encodeURIComponent(roomId)}/`);
+    await expect(latest).toBeInViewport({ timeout: 60_000 });
+    await expect(jump).toBeVisible();
+    await expect.poll(async () => (await scrollArea(page)).gap).toBeLessThanOrEqual(2);
+
+    // At the newest row without the prior marker, focus must not discard the unread history.
+    await refocusWindow(page);
+    expect(await badgeAndServer(page, reader, roomId, roomName)).toEqual({ badge: 5, server: 5 });
+    expect(receipts, 'refocus with the prior marker still unloaded').toEqual([]);
+
+    // An explicit jump can fetch that marker and show the first of the same five messages.
+    await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.ok() &&
+          decodeURIComponent(new URL(response.url()).pathname).endsWith(
+            `/rooms/${roomId}/context/${prior}`
+          )
+      ),
+      jump.click(),
+    ]);
+    older.resolve();
+    await expect(inTimeline(page, 'Watch report 1:')).toBeInViewport({ timeout: 30_000 });
+    await expect.poll(() => unreadLineInView(page)).toBe(true);
+    expect(await unreadLineRows(page)).toEqual([expect.stringContaining('Watch report 1:')]);
+    await expect(latest).not.toBeInViewport();
+    await blurWindow(page);
+    await refocusWindow(page);
+    expect(await badgeAndServer(page, reader, roomId, roomName)).toEqual({ badge: 5, server: 5 });
+    expect(receipts, 'refocus while reading older rows').toEqual([]);
+
+    await postReadReceipt(HOMESERVER, reader.accessToken, roomId, newest, 'main');
+    await expect.poll(() => sidebarCount(page, roomName), { timeout: 30_000 }).toBe(0);
+    expect(await unreadLineInView(page)).toBe(true);
+    await expect(latest).not.toBeInViewport();
+    await page.reload();
+    await expect(latest).toBeInViewport({ timeout: 60_000 });
+    await expect(jump).toBeHidden();
+    expect(await badgeAndServer(page, reader, roomId, roomName)).toEqual({ badge: 0, server: 0 });
+    expect(receipts, 'the separate Matrix session alone read the five messages').toEqual([]);
+  } finally {
+    older.resolve();
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+  }
 };
 
 /**
@@ -595,4 +713,18 @@ test('a reload keeps the room’s badge while the client starts (Chromium)', asy
 
 test('a reload keeps the room’s badge while the client starts (WebKit)', async () => {
   await inWebKit((page) => badgeThroughReload(page, 'webkit'));
+});
+
+test.describe('a main-only room with an unloaded read marker', () => {
+  test.use({ serviceWorkers: 'block' });
+
+  test('Jump to Unread loads the marker and another client can clear the badge (Chromium)', async ({
+    page,
+  }) => {
+    await readAcrossClients(page, 'chromium');
+  });
+
+  test('Jump to Unread loads the marker and another client can clear the badge (WebKit)', async () => {
+    await inWebKit((page) => readAcrossClients(page, 'webkit'));
+  });
 });
