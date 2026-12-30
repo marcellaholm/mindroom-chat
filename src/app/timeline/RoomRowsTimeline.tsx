@@ -86,7 +86,7 @@ import { useBodySanitizeOptions } from '../messages/content/useBodySanitizeOptio
 import { isTimelineRowHidden, pasteFileOwnsRow, roomTimelineRowSizing } from './roomTimelineRows';
 import { resolveTimelineLayoutMetrics } from './timelineRowEstimate';
 import { useTimelineRowMeasurementResets } from './timelineRowMeasurements';
-import type { TimelineRange } from '../event-store/timeline/timelinePagination';
+import { getRoomUnreadInfo, type TimelineRange } from '../event-store/timeline/timelinePagination';
 import { listTopSentinelStyle, TopActions } from './RoomTimelineOverlays';
 import {
   TimelineViewport,
@@ -920,6 +920,7 @@ export function RoomRowsTimeline({
     clearHoldOffset: list.clearHoldOffset,
     eventId,
     setTimeline: state.setTimeline,
+    setUnreadInfo: state.setUnreadInfo,
     atBottom: state.atBottom,
     atBottomRef: state.atBottomRef,
     atLiveEndRef,
@@ -1046,7 +1047,9 @@ export function RoomRowsTimeline({
 
   const showJumpToUnread =
     !latestAtTop &&
-    offersJumpToUnread({ unreadInfo: state.unreadInfo, roomUnread, unreadMarkerShown });
+    offersJumpToUnread({ unreadInfo: state.unreadInfo, roomUnread, unreadMarkerShown }) &&
+    // The divider is a reading aid, but a detached marker must not offer a jump after a remote clear.
+    (roomUnread || !!getRoomUnreadInfo(room));
   const roomIntro =
     showRoomIntro &&
     (compactCards ? <CompactRoomWithoutThreads room={room} /> : <RoomIntro room={room} />);
