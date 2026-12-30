@@ -1010,12 +1010,13 @@ for (const pinned of [false, true]) {
     await page.goto(`/home/${encodeURIComponent(roomId)}/`);
     await setRoomCompact(page, true);
     const view = page.locator('[data-compact-room-view]');
-    const card = view.locator(`[data-thread-root-id="${rootId}"]`);
+    const card = (pinned ? view.locator('[data-pinned-threads]') : view).locator(
+      `[data-thread-root-id="${rootId}"]`
+    );
     const child = view.locator(`[data-thread-root-id="${fork}"]`);
     const chip = view.getByRole('button', { name: '1 side question', exact: true });
     await expect(chip).toBeVisible();
     await card.hover();
-    if (pinned) await expect(view.locator('[data-pinned-threads]').locator(card)).toBeVisible();
     const target = pinned
       ? view
           .locator(`[data-scroll-anchor="${rootId}"]`)
