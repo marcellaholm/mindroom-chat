@@ -324,6 +324,8 @@ it.each([
           isResolved: true,
           hasBackgroundApproval: true,
           hasBackgroundJob,
+          scheduledTaskCount: 1,
+          activeTriggerCount: 1,
         });
       return view(ids, true, room, undefined, columns, false, records);
     };
@@ -387,6 +389,41 @@ it.each([false, true])(
     }
   }
 );
+
+it.each([
+  ['schedule', { scheduledTaskCount: 1, nextScheduledTs: NOW + 100 }],
+  ['trigger', { activeTriggerCount: 1 }],
+] as const)('keeps a side question with a pending %s as its own card', (_, automation) => {
+  seedSideQuestion();
+  state.sections = undefined; // Use the real workflow buckets and counts.
+  const ids = ['$a', sideQuestion];
+  const draw = (layout: 'Group' | 'Columns' | 'List', pending = true) => {
+    const records = recordsFor(ids);
+    if (pending) Object.assign(records.get(sideQuestion)!.status, automation);
+    return view(ids, layout !== 'List', room, undefined, layout === 'Columns', false, records);
+  };
+  const { container, rerender } = render(draw('Group'));
+  const card = (id: string) => `[data-thread-root-id="${id}"]`;
+  const chip = () => screen.queryByRole('button', { name: 'threadFork.sideQuestionCount' });
+  const laterColumn = '[data-compact-column="later"]';
+  for (const layout of ['Group', 'Columns', 'List'] as const) {
+    if (layout !== 'Group') rerender(draw(layout));
+    expect(container.querySelector(card('$a'))).not.toBeNull();
+    expect(container.querySelectorAll(card(sideQuestion)), layout).toHaveLength(1);
+    expect(chip()).toBeNull();
+    if (layout === 'Group') expect(rows()).toEqual(['#needsYou 1', '$a', '#later 1', sideQuestion]);
+    if (layout === 'Columns') {
+      expect(container.querySelector(`${laterColumn} ${card(sideQuestion)}`)).not.toBeNull();
+      expect(container.querySelector(`${laterColumn} [data-workflow-count]`)?.textContent).toBe(
+        '1'
+      );
+    }
+  }
+  rerender(draw('Group', false));
+  expect(container.querySelector(card(sideQuestion))).toBeNull();
+  expect(container.querySelector('[data-compact-section="later"]')).toBeNull();
+  expect(chip()).not.toBeNull();
+});
 
 it('shows a filtered-out side question as a card as soon as its snooze ends', () => {
   vi.useFakeTimers();

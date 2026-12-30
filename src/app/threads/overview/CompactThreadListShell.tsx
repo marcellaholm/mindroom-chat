@@ -14,7 +14,10 @@ import type { ThreadFilterState } from '../../event-store/threads/roomThreadOver
 import type { CompactThreadCardViewModel, ThreadRecord } from '../../event-store/threads/types';
 import { isThreadPinned, subscribePendingPins } from '../../event-store/threads/threadPinning';
 import { RESOLVED_TAG } from '../../event-store/threads/threadTags';
-import { threadWaitingKind } from '../../event-store/threads/threadWorkflow';
+import {
+  hasPendingThreadAutomation,
+  threadWaitingKind,
+} from '../../event-store/threads/threadWorkflow';
 import { useLatestRef } from '../../lib/hooks/useLatestRef';
 import { motionAllowed } from '../../ui/listMotion';
 import { cueListFold } from '../../ui/listMotionFold';
@@ -88,8 +91,9 @@ function useCompactSideQuestions(
         status.hasWaitingSignal ||
         status.hasFailedSend ||
         status.hasPendingSend ||
-        // Keep the Later card and let the question come back as a card at its wake time.
-        (!status.isResolved && status.snoozedUntilTs !== undefined)
+        // Keep Later automation, active snoozes, and threads returning from snooze as cards.
+        (!status.isResolved &&
+          (status.snoozedUntilTs !== undefined || hasPendingThreadAutomation(status)))
       )
         continue;
       const event = getThreadRootCandidate(room, id);
