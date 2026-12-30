@@ -70,6 +70,7 @@ function useCompactSideQuestions(
   shownRows: readonly string[],
   getRecord: (id: string) => ThreadRecord | undefined,
   pins: ReadonlySet<string>,
+  focusEventId: string | undefined,
   heldVisibleRows: readonly string[] | undefined
 ) {
   const candidates = useMemo(() => {
@@ -82,7 +83,7 @@ function useCompactSideQuestions(
       const status = getRecord(id)?.status;
       if (
         !status ||
-        (held?.has(id) && displayed.has(id)) ||
+        ((id === focusEventId || held?.has(id)) && displayed.has(id)) ||
         pins.has(id) ||
         status.isUnread ||
         status.isStreaming ||
@@ -112,7 +113,7 @@ function useCompactSideQuestions(
       }
     }
     return forks;
-  }, [enabled, getRecord, heldVisibleRows, pins, room, sections, shownRows]);
+  }, [enabled, focusEventId, getRecord, heldVisibleRows, pins, room, sections, shownRows]);
   const ids = useMemo(() => [...candidates.keys()], [candidates]);
   const waiting = useWaitingThreadIds(room, room?.client, room?.myUserId, ids, getRecord);
   return useMemo(() => {
@@ -449,6 +450,7 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
     shownRows,
     getRecord,
     pins,
+    props.focusRequest?.eventId,
     hardHeld ? held?.rows : undefined
   );
   // A promotion can move the pressed button, even if its card stays in the same order.

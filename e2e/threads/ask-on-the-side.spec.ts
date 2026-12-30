@@ -22,6 +22,7 @@ import {
   registerAgentAccount,
   sendRoomMessage,
   sendStateEvent,
+  setAccountData,
 } from '../helpers/matrix';
 import { openRoomPins, roomMoreOptions } from '../helpers/roomMenu';
 import { setRoomCompact } from '../helpers/roomViewSwitch';
@@ -1176,6 +1177,63 @@ test('keeps keyboard focus when a Compact side question leaves its open menu', a
   await expect(card).toBeFocused();
   await expect(page).toHaveURL((url) => !url.searchParams.has('threadId'));
 });
+
+for (const layout of ['Group', 'Columns'] as const) {
+  test(`opens an offscreen side question from Saved in Compact ${layout}`, async ({ page }) => {
+    test.setTimeout(100_000);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const { rootId, replyId, owner, roomId, agentMessage } = await setup(page);
+    const fork = await sendRoomMessage(homeserver, owner.accessToken, roomId, {
+      msgtype: 'm.text',
+      body: question,
+      'io.mindroom.fork': { thread_id: rootId, event_id: replyId, kind: 'side' },
+    });
+    const answer = await agentMessage(replyTo(fork, 'A bird’s nest fern would do nicely.'));
+    await Promise.all(
+      Array.from({ length: 20 }, (_, index) =>
+        sendRoomMessage(homeserver, owner.accessToken, roomId, {
+          msgtype: 'm.text',
+          body: `Greenhouse note ${index + 1}`,
+        })
+      )
+    );
+    await agentMessage(replyTo(rootId, 'Check on the greenhouse again.'));
+    await postReadReceipt(homeserver, owner.accessToken, roomId, answer, fork);
+    await postReadReceipt(homeserver, owner.accessToken, roomId, fork);
+    await setAccountData(
+      homeserver,
+      owner.accessToken,
+      owner.userId,
+      'io.mindroom.saved_messages',
+      {
+        version: 1,
+        items: [{ room_id: roomId, event_id: fork, saved_at: Date.now() }],
+      }
+    );
+    await page.goto(`/home/${encodeURIComponent(roomId)}/`);
+    await setRoomCompact(page, true);
+    await page
+      .getByRole('group', { name: 'Thread layout' })
+      .getByRole('button', { name: layout, exact: true })
+      .click();
+    const list = page.locator('[data-compact-room-view]');
+    const chip = list.getByRole('button', { name: '1 side question', exact: true });
+    const card = list.locator(`[data-thread-root-id="${fork}"]`);
+    await expect(chip).toBeInViewport();
+    await expect(card).toHaveCount(0);
+
+    await page.goto('/activity?tab=saved');
+    await page.getByRole('button', { name: /Which fern should go by the window/ }).click();
+    await expect(page).toHaveURL(
+      (url) =>
+        decodeURIComponent(url.pathname).endsWith(`/${fork}`) &&
+        url.searchParams.get('focusEvent') === '1' &&
+        !url.searchParams.has('threadId')
+    );
+    await expect(card).toBeInViewport();
+    await expect(chip).toHaveCount(0);
+  });
+}
 
 test('keeps a snoozed side question in Later until unsnoozed', async ({ page }) => {
   test.setTimeout(240_000);

@@ -22,6 +22,7 @@ import type { ThreadActionsMenuProps } from '../ThreadActionsMenu';
 import {
   type CompactFocusRequest,
   isCompactFocusRequestOpen,
+  meetCompactFocusRequest,
   takeCompactFocusRequest,
 } from './compactFocusRequest';
 import {
@@ -423,6 +424,56 @@ it.each([
   expect(container.querySelector(card(sideQuestion))).toBeNull();
   expect(container.querySelector('[data-compact-section="later"]')).toBeNull();
   expect(chip()).not.toBeNull();
+});
+
+it.each([false, true])('keeps an addressed side question independent (columns: %s)', (columns) => {
+  seedSideQuestion();
+  const ids = ['$a', sideQuestion];
+  const records = recordsFor(ids);
+  const request: CompactFocusRequest = { eventId: sideQuestion, entryKey: 'saved' };
+  const draw = (focusRequest?: CompactFocusRequest, visibility = 'open') => {
+    const shown = visibility === 'filtered' ? ['$a'] : ids;
+    state.sections =
+      visibility === 'folded'
+        ? [
+            { id: 'needsYou', rootIds: ['$a'] },
+            { id: 'quiet', rootIds: [sideQuestion] },
+          ]
+        : [{ id: 'needsYou', rootIds: shown }];
+    return (
+      <CompactRoomView
+        room={room}
+        threadRootIds={shown}
+        threadRecordMap={records}
+        onThreadClick={vi.fn()}
+        compactRoomScrollStateRef={{ current: viewMemory }}
+        groupSideQuestions
+        sectionsNow={NOW}
+        columnsMode={columns}
+        focusRequest={focusRequest}
+      />
+    );
+  };
+  const { container, rerender } = render(draw(request));
+  const cards = () => container.querySelectorAll(`[data-thread-root-id="${sideQuestion}"]`);
+  const chip = () => screen.queryByRole('button', { name: 'threadFork.sideQuestionCount' });
+  expect(cards()).toHaveLength(1);
+  expect(chip()).toBeNull();
+  meetCompactFocusRequest(viewMemory, request);
+  rerender(draw(request));
+  expect(cards()).toHaveLength(1);
+  expect(chip()).toBeNull();
+  rerender(draw());
+  expect(cards()).toHaveLength(0);
+  expect(chip()).not.toBeNull();
+  for (const [visibility, grouped] of [
+    ['folded', true],
+    ['filtered', false],
+  ] as const) {
+    rerender(draw(request, visibility));
+    expect(cards()).toHaveLength(0);
+    expect(Boolean(chip())).toBe(grouped);
+  }
 });
 
 it('shows a filtered-out side question as a card as soon as its snooze ends', () => {
