@@ -17,6 +17,7 @@ import {
   setPendingThreadTag,
   settlePendingThreadTags,
 } from '../tags/threadTagPending';
+import { useSnoozeNow } from '../tags/useSnoozeNow';
 import type { ThreadActionsMenuProps } from '../ThreadActionsMenu';
 import {
   type CompactFocusRequest,
@@ -161,7 +162,8 @@ const view = (
   filterScopeKey?: string,
   columnsMode = false,
   listTimeBandsEnabled = false,
-  threadRecordMap: ReadonlyMap<string, ThreadRecord> = new Map()
+  threadRecordMap: ReadonlyMap<string, ThreadRecord> = new Map(),
+  sideQuestionsNow = 0
 ) => (
   <CompactRoomView
     room={activeRoom}
@@ -170,6 +172,7 @@ const view = (
     listTimeBandsEnabled={listTimeBandsEnabled}
     onThreadClick={vi.fn()}
     compactRoomScrollStateRef={{ current: viewMemory }}
+    sideQuestionsNow={sideQuestionsNow}
     sectionsNow={sections ? NOW : undefined}
     columnsMode={columnsMode}
     filterScopeKey={filterScopeKey}
@@ -374,13 +377,18 @@ it.each([false, true])(
   }
 );
 
-it('gives a read side question its own card again when its snooze ends', () => {
+it('shows a filtered-out side question as a card as soon as its snooze ends', () => {
   vi.useFakeTimers();
   seedSideQuestion();
   const ids = ['$a', sideQuestion];
   const records = recordsFor(ids);
-  Object.assign(records.get(sideQuestion)!.status, { snoozedUntilTs: Date.now() + 500 });
-  const { container } = render(view(ids, false, room, undefined, false, false, records));
+  const until = Date.now() + 500;
+  records.get(sideQuestion)!.status.snoozedUntilTs = until;
+  function FilteredCompact() {
+    const now = useSnoozeNow([until]);
+    return view(now < until ? ['$a'] : ids, false, room, undefined, false, false, records, now);
+  }
+  const { container } = render(<FilteredCompact />);
   const card = () => container.querySelector(`[data-thread-root-id="${sideQuestion}"]`);
   expect(card()).toBeNull();
   act(() => {
@@ -403,6 +411,7 @@ it('keeps a grouped child in the chip through the pressed parent click', () => {
         room={room}
         threadRootIds={ids}
         threadRecordMap={records}
+        sideQuestionsNow={0}
         onThreadClick={onThreadClick}
         compactRoomScrollStateRef={{ current: viewMemory }}
       />

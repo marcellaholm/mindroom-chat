@@ -987,10 +987,12 @@ test.describe('on a touch phone', () => {
   });
 });
 
-for (const pinned of [false, true]) {
-  test(`stationary Compact press survives side question promotion (${pinned ? 'pinned menu' : 'title'})`, async ({
+for (const scenario of ['title', 'pinned menu', 'remote pin'] as const) {
+  test(`stationary Compact press survives side question promotion (${scenario})`, async ({
     page,
   }) => {
+    const pinned = scenario === 'pinned menu';
+    const remotePin = scenario === 'remote pin';
     test.setTimeout(100_000);
     await page.emulateMedia({ reducedMotion: 'reduce' });
     const { rootId, replyId, owner, roomId, agentMessage } = await setup(page);
@@ -1017,11 +1019,12 @@ for (const pinned of [false, true]) {
     const chip = view.getByRole('button', { name: '1 side question', exact: true });
     await expect(chip).toBeVisible();
     await card.hover();
-    const target = pinned
-      ? view
-          .locator(`[data-scroll-anchor="${rootId}"]`)
-          .getByRole('button', { name: 'Thread options' })
-      : card.getByText('Plan the greenhouse layout', { exact: true });
+    const target =
+      pinned || remotePin
+        ? view
+            .locator(`[data-scroll-anchor="${rootId}"]`)
+            .getByRole('button', { name: 'Thread options' })
+        : card.getByText('Plan the greenhouse layout', { exact: true });
     const before = await bounds(target);
     const point = { x: before.left + 12, y: before.top + before.height / 2 };
     await page.mouse.move(point.x, point.y);
@@ -1036,12 +1039,19 @@ for (const pinned of [false, true]) {
       if (!response.url().includes('/sync?') || !response.ok()) return false;
       const sync = await response.json();
       return sync.rooms?.join?.[roomId]?.timeline?.events?.some(
-        (event: { content?: { body?: string } }) => event.content?.body === answer
+        (event: { type: string; content?: { body?: string; pinned?: string[] } }) =>
+          remotePin
+            ? event.type === 'm.room.pinned_events' && event.content?.pinned?.includes(fork)
+            : event.content?.body === answer
       );
     });
-    await agentMessage(replyTo(fork, answer));
+    if (remotePin)
+      await sendStateEvent(homeserver, owner.accessToken, roomId, 'm.room.pinned_events', '', {
+        pinned: [fork],
+      });
+    else await agentMessage(replyTo(fork, answer));
     const batch = (await (await nextBatch).json()).next_batch as string;
-    // The SDK issues the next /sync only after applying the answer.
+    // The SDK issues the next /sync only after applying the update.
     await expect
       .poll(async () =>
         (await page.requests()).some(
@@ -1055,9 +1065,13 @@ for (const pinned of [false, true]) {
     expect.soft(await hitsTarget()).toBe(true);
     await expect.soft(chip).toBeVisible({ timeout: 1_000 });
     await page.mouse.up();
-    if (pinned) {
+    if (pinned || remotePin) {
       await expect(page.getByRole('menu', { name: 'Thread options' })).toBeVisible();
-      await expect(child).toHaveAttribute('data-thread-unread', 'true');
+      if (remotePin)
+        await expect(
+          view.locator('[data-pinned-threads]').locator(`[data-thread-root-id="${fork}"]`)
+        ).toBeVisible();
+      else await expect(child).toHaveAttribute('data-thread-unread', 'true');
     } else {
       await expect(page).toHaveURL((url) => url.searchParams.get('threadId') === rootId);
     }

@@ -57,6 +57,7 @@ export type CompactRoomViewProps = {
   ignoredFilter?: ThreadFilterState['ignored'];
   listTimeBandsEnabled?: boolean;
   findListRef?: ComponentProps<typeof CompactThreadListShell>['findListRef'];
+  sideQuestionsNow?: number;
   staleCleanup?: ComponentProps<typeof CompactThreadListShell>['staleCleanup'];
   scopeStaleCleanup?: boolean;
   /** Whether the thread filter bar floats over the cards: they move down for it, and glide. */

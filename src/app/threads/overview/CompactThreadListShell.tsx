@@ -21,7 +21,6 @@ import type { ReportScrollViewport, ScrollAnchorMemory } from '../../ui/scrollAn
 import { getThreadPrimarySummaryText } from '../../event-store/threads/threadPresentation';
 import { getThreadRootCandidate } from '../../event-store/threads/threadUtils';
 import { subscribePendingThreadTags } from '../tags/threadTagPending';
-import { useSnoozeNow } from '../tags/useSnoozeNow';
 import {
   COMPACT_LIST_TIER_ORDER,
   compactListBlockGroups,
@@ -62,24 +61,20 @@ type CardInteraction = {
 
 function useCompactSideQuestions(
   room: Room | undefined,
+  now: number | undefined,
   sections: readonly CompactThreadSection[] | undefined,
   shownRows: readonly string[],
   getRecord: (id: string) => ThreadRecord | undefined,
   pins: ReadonlySet<string>,
   heldVisibleRows: readonly string[] | undefined
 ) {
-  // A folded section's questions still belong in the menu of a parent that shows its card.
-  const rows = useMemo(
-    () => sections?.flatMap(({ rootIds }) => rootIds) ?? shownRows,
-    [sections, shownRows]
-  );
-  const now = useSnoozeNow(room ? rows.map((id) => getRecord(id)?.status.snoozedUntilTs) : []);
   const candidates = useMemo(() => {
     const forks = new Map<string, ThreadFork & { parentId: string }>();
-    if (!room) return forks;
+    if (!room || now === undefined) return forks;
     const displayed = new Set(shownRows);
     const held = heldVisibleRows && new Set(heldVisibleRows);
-    for (const id of rows) {
+    // Folded questions still belong in the menu of a parent whose card shows.
+    for (const id of sections?.flatMap(({ rootIds }) => rootIds) ?? shownRows) {
       const status = getRecord(id)?.status;
       if (
         !status ||
@@ -112,7 +107,7 @@ function useCompactSideQuestions(
       }
     }
     return forks;
-  }, [getRecord, heldVisibleRows, now, pins, room, rows, shownRows]);
+  }, [getRecord, heldVisibleRows, now, pins, room, sections, shownRows]);
   const ids = useMemo(() => [...candidates.keys()], [candidates]);
   const waiting = useWaitingThreadIds(room, room?.client, room?.myUserId, ids);
   return useMemo(() => {
@@ -136,6 +131,8 @@ function useCompactSideQuestions(
 
 type CompactThreadListShellProps = {
   variant: 'room' | 'page';
+  /** Opt in to side grouping using the room index's workflow clock. */
+  sideQuestionsNow?: number;
   scopeKey: string;
   hostRef?: RefObject<HTMLDivElement | null>;
   hostClassName?: string;
@@ -237,6 +234,7 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
     getActivityTs,
     getCardId,
     getRecord,
+    sideQuestionsNow,
   } = props;
   const internalHostRef = useRef<HTMLDivElement>(null);
   const resolvedHostRef = props.hostRef ?? internalHostRef;
@@ -441,6 +439,7 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
   // Group after filters and folds, but don't turn a card the user could be pressing into a chip.
   const liveGroups = useCompactSideQuestions(
     room,
+    sideQuestionsNow,
     heldSections,
     shownRows,
     getRecord,
@@ -448,7 +447,8 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
     hardHeld ? held?.rows : undefined
   );
   // A promotion can move the pressed button, even if its card stays in the same order.
-  const pressedGroups = !passive && pointerPressed ? held?.sideGroups : undefined;
+  const pressedGroups =
+    sideQuestionsNow !== undefined && !passive && pointerPressed ? held?.sideGroups : undefined;
   const groups = useMemo(() => {
     if (!pressedGroups || !room) return liveGroups;
     if (!pressedGroups.size) return pressedGroups;
@@ -462,7 +462,7 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
     for (const [parent, forks] of pressedGroups) {
       const children =
         displayed.has(parent) && present(parent)
-          ? forks.filter(({ threadId }) => !pins.has(threadId) && present(threadId))
+          ? forks.filter(({ threadId }) => present(threadId))
           : [];
       if (children.length === forks.length) continue;
       retained ??= new Map(pressedGroups);
@@ -470,7 +470,7 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
       else retained.delete(parent);
     }
     return retained ?? pressedGroups;
-  }, [getRecord, itemIds, liveGroups, pins, pressedGroups, room, shownRows]);
+  }, [getRecord, itemIds, liveGroups, pressedGroups, room, shownRows]);
   const [visibleRows, layoutSections, layoutTiers, countSections] = useMemo(() => {
     if (!groups.size) return [shownRows, heldSections, tiers, sections] as const;
     const hidden = new Set<string>();
@@ -631,7 +631,11 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
           emptyNeedsYouLabel={emptyNeedsYouLabel}
           bucketMotion={bucketMotion}
           shownRows={visibleRows}
-          pinnedIds={layoutTiers?.find(({ id }) => id === 'pinned')?.rootIds ?? pinnedIds}
+          pinnedIds={
+            layoutTiers
+              ? (layoutTiers.find(({ id }) => id === 'pinned')?.rootIds ?? NO_PINS)
+              : pinnedIds
+          }
           filterBarShown={props.filterBarShown}
           menuProtectedId={menuKey}
           emptyContent={props.emptyContent}
