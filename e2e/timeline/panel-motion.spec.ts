@@ -276,9 +276,11 @@ const sampleTimeline = async (
   scroller: Locator,
   label: string,
   latestKey: string | null,
-  action: () => Promise<void>
+  action: () => Promise<void>,
+  originalKey?: string
 ) => {
-  const probe = await scroller.evaluateHandle((area, latest) => {
+  const trackedKeys = { latest: latestKey, original: originalKey };
+  const probe = await scroller.evaluateHandle((area, { latest, original }) => {
     const readViewport = () => {
       const view = area.getBoundingClientRect();
       const readingLine = Number.parseFloat(getComputedStyle(area).scrollPaddingTop) || 0;
@@ -293,6 +295,7 @@ const sampleTimeline = async (
       ? [latest]
       : candidates.slice(first, first + 2).map((row) => row.getAttribute('data-message-id')!);
     if (!latest && (first < 0 || keys.length !== 2)) throw new Error('No two reading rows');
+    if (original && !keys.includes(original)) keys.push(original);
     const selectors = keys.map((key) => `[data-message-id="${CSS.escape(key)}"]`);
     const start = performance.now();
     const read = (): TimelineFrame => {
@@ -341,7 +344,7 @@ const sampleTimeline = async (
       win.afterTimelineResize = undefined;
       return { keys, before, frames, settled, after: read() };
     };
-  }, latestKey);
+  }, trackedKeys);
   let evidence;
   try {
     await action();
@@ -356,6 +359,13 @@ const sampleTimeline = async (
   return evidence;
 };
 
+const timelinePosition = (frame: TimelineFrame, index: number, latest: boolean) => {
+  const row = frame.rows[index];
+  if (!row) return NaN;
+  // The newest bubble must stay above the composer, even if the list holds extra space.
+  return latest ? frame.viewportHeight - row.top - row.height : row.top;
+};
+
 const expectTimelineMotion = (
   { keys, before, frames, settled, after }: Awaited<ReturnType<typeof sampleTimeline>>,
   label: string,
@@ -363,7 +373,7 @@ const expectTimelineMotion = (
 ) => {
   const latest = keys.length === 1;
   const missing = [before, ...frames.map(({ paint }) => paint), settled, after].filter(({ rows }) =>
-    rows.some((row) => row === null)
+    rows.slice(0, latest ? 1 : 2).some((row) => row === null)
   );
   expect.soft(missing.length, `${label}: keyed rows are measured throughout`).toBe(0);
   const direction = phase === 'close' ? 1 : -1;
@@ -389,12 +399,7 @@ const expectTimelineMotion = (
       .toBeLessThan(upperHalf);
   }
   const anchor = clipped ? 1 : 0;
-  const position = (frame: TimelineFrame) => {
-    const row = frame.rows[anchor];
-    if (!row) return NaN;
-    // The newest bubble must stay above the composer, even if the list holds extra space.
-    return latest ? frame.viewportHeight - row.top - row.height : row.top;
-  };
+  const position = (frame: TimelineFrame) => timelinePosition(frame, anchor, latest);
   const drift = (frame: TimelineFrame) => Math.abs(position(frame) - position(before));
   const peak = Math.max(...frames.map(({ paint }) => drift(paint)));
   const atSettle = position(settled);
@@ -422,6 +427,7 @@ const expectTimelineMotion = (
       )
       .toBeLessThan(ANCHOR_TOLERANCE);
   } else expect.soft(before.gap, `${label}: away from latest`).toBeGreaterThan(300);
+  return { key: keys[anchor]!, offset: position(before) };
 };
 
 const openRoom = async (page: Page, messages = 0) => {
@@ -640,6 +646,7 @@ for (const count of [30, 60]) {
       } else await button.click();
     };
     const check = async (position: 'latest' | 'history') => {
+      let original: ReturnType<typeof expectTimelineMotion> | undefined;
       for (const phase of ['close', 'open'] as const) {
         const label = `${count} messages ${position} ${phase}`;
         const evidence = await sampleTimeline(
@@ -655,9 +662,24 @@ for (const count of [30, 60]) {
               await expect.poll(() => widthOf(members)).toBe(266);
               await expect(members).not.toHaveAttribute('data-panel-motion', 'enter');
             }
-          }
+          },
+          original?.key
         );
-        expectTimelineMotion(evidence, label, phase);
+        const anchor = expectTimelineMotion(evidence, label, phase);
+        if (original) {
+          // Each motion can pass on its own while two small shifts add up.
+          const index = evidence.keys.indexOf(original.key);
+          const { offset } = original;
+          for (const [when, frame] of [
+            ['settled', evidence.settled],
+            ['after 1 s', evidence.after],
+          ] as const) {
+            const reopened = timelinePosition(frame, index, position === 'latest');
+            expect
+              .soft(Math.abs(reopened - offset), `${label}: round-trip drift ${when} (px)`)
+              .toBeLessThan(ANCHOR_TOLERANCE);
+          }
+        } else original = anchor;
         if (count === 30 && position === 'history') {
           expect(evidence.keys).toEqual(keys.slice(22, 24));
           expect(evidence.before.rows[0]!.top).toBeLessThan(evidence.before.readingLine - 2);
@@ -669,9 +691,12 @@ for (const count of [30, 60]) {
     await check('latest');
 
     if (count === 60) {
+      const nav = page.locator(NAV);
       await trace(page.getByRole('button', { name: 'Collapse navigation panel' }));
+      await expect(nav).toHaveCount(0);
       await trace(page.getByRole('button', { name: 'Expand navigation panel' }));
-      await expect.poll(() => widthOf(page.locator(NAV))).toBe(256);
+      await expect.poll(() => widthOf(nav)).toBe(256);
+      await expect(nav).not.toHaveAttribute('data-panel-motion', 'enter');
       await expect.poll(gap).toBeLessThan(ANCHOR_TOLERANCE);
       if (browserName === 'chromium') {
         const listed = (key: 'click' | 'motion') =>
