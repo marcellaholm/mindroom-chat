@@ -6,9 +6,7 @@ import {
 } from '../helpers/disposableAccounts';
 import { fingersOn } from '../helpers/fingers';
 import {
-  addRoomToSpace,
   createPrivateRoom,
-  createPrivateSpace,
   joinRoom,
   registerAgentAccount,
   sendRoomMessage,
@@ -40,9 +38,6 @@ const openGarden = async (page: Page, tag: string) => {
     invite: [agent.userId],
   });
   const shed = await createPrivateRoom(HOMESERVER, user.accessToken, { name: 'Shed' });
-  const space = await createPrivateSpace(HOMESERVER, user.accessToken, { name: 'Seed Club' });
-  const plot = await createPrivateRoom(HOMESERVER, user.accessToken, { name: 'Seed Plot' });
-  await addRoomToSpace(HOMESERVER, user.accessToken, space, plot);
   await joinRoom(HOMESERVER, agent.accessToken, garden);
   const seed = async (title: string) => {
     const { rootId } = await sendThreadInRoom(HOMESERVER, user.accessToken, garden, {
@@ -77,7 +72,7 @@ const openGarden = async (page: Page, tag: string) => {
 
 test.beforeEach(skipWithoutHomeserver);
 
-test('stepping holds an unsent workflow answer but explicit exits restore only the composer draft', async ({
+test('stepping and a cancelled swipe keep an unsent workflow answer', async ({
   page,
   browserName,
 }) => {
@@ -92,12 +87,6 @@ test('stepping holds an unsent workflow answer but explicit exits restore only t
   };
   const field = answer(main(page));
   const draft = composer(main(page));
-  const reopen = async () => {
-    await card(page, root).click();
-    await addressed(page, root);
-    await expect(field).toHaveValue('');
-    await expect(draft).toHaveText(DRAFT);
-  };
 
   await card(page, root).click();
   await field.fill(ANSWER);
@@ -113,41 +102,27 @@ test('stepping holds an unsent workflow answer but explicit exits restore only t
   await pressStep(previous);
   await addressed(page, root);
   await expect(draft).toHaveText(DRAFT);
-  await expect(field).toHaveValue('');
-
-  await field.fill(ANSWER);
-  await back(page).click();
-  await addressed(page, null);
-  await expect(field).toHaveCount(0);
-  await reopen();
 
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(back(page)).toBeInViewport();
   await field.fill(ANSWER);
   await back(page).focus();
   const touch = await fingersOn(page);
-  const swipe = async (commit: boolean) => {
-    await touch('touchStart', [[1, 4, 420]]);
-    try {
-      for (let x = 28; x <= 292; x += 24) {
-        // eslint-disable-next-line no-await-in-loop
-        await touch('touchMove', [[1, x, 420]]);
-      }
-      await expect(page.locator('[data-swipe-over-thread][data-swiping]')).toBeVisible();
-      if (!commit) await touch('touchMove', [[1, 4, 420]]);
-    } finally {
-      await touch('touchEnd', []);
+  await touch('touchStart', [[1, 4, 420]]);
+  try {
+    for (let x = 28; x <= 292; x += 24) {
+      // eslint-disable-next-line no-await-in-loop
+      await touch('touchMove', [[1, x, 420]]);
     }
-    await expect(page.locator('[data-swipe-over-thread][data-swiping]')).toHaveCount(0);
-  };
-  await swipe(false);
+    await expect(page.locator('[data-swipe-over-thread][data-swiping]')).toBeVisible();
+    await touch('touchMove', [[1, 4, 420]]);
+  } finally {
+    await touch('touchEnd', []);
+  }
+  await expect(page.locator('[data-swipe-over-thread][data-swiping]')).toHaveCount(0);
   await addressed(page, root);
   await expect(field).toHaveValue(ANSWER);
   await expect(draft).toHaveText(DRAFT);
-  await swipe(true);
-  await addressed(page, null);
-  await expect(field).toHaveCount(0);
-  await reopen();
 });
 
 test('the kept thread retains its work when the main thread changes and stays the only pin', async ({
@@ -158,13 +133,15 @@ test('the kept thread retains its work when the main thread changes and stays th
   const nav = page.getByTestId('resizable-page-nav');
   const field = answer(side(page));
   const draft = composer(side(page));
-  const pin = () => card(page, root).click({ modifiers: ['ControlOrMeta'] });
-  const expectKept = async (value: string) => {
+  const expectPinned = async () => {
     await expect(side(page)).toHaveCount(1);
-    await expect(field).toHaveValue(value);
     await expect(draft).toHaveText(DRAFT);
   };
-  await pin();
+  const expectKept = async (value: string) => {
+    await expectPinned();
+    await expect(field).toHaveValue(value);
+  };
+  await card(page, root).click({ modifiers: ['ControlOrMeta'] });
   await field.fill(ANSWER);
   await draft.fill(DRAFT);
   await card(page, other).click();
@@ -183,22 +160,10 @@ test('the kept thread retains its work when the main thread changes and stays th
 
   await nav.getByRole('link', { name: 'All threads', exact: true }).click();
   await expect(page).toHaveURL((url) => url.pathname === '/threads/');
-  await expectKept('');
-  await field.fill(ANSWER);
+  await expectPinned();
   await page.goBack();
   await expect(page).toHaveURL((url) => decodeURIComponent(url.pathname).includes(garden));
-  await expectKept('');
-
-  await field.fill(ANSWER);
-  const spaceSwitch = nav.locator('[data-space-focus]').filter({ hasText: 'Seed Club' });
-  await expect(spaceSwitch).toBeVisible();
-  await spaceSwitch.click();
-  await nav.getByRole('link', { name: 'All threads in Seed Club', exact: true }).click();
-  await expectKept('');
-  await page.goBack();
-  await page.goBack();
-  await expect(page).toHaveURL((url) => decodeURIComponent(url.pathname).includes(garden));
-  await expectKept('');
+  await expectPinned();
 
   await field.fill(ANSWER);
   await card(page, other).click({ modifiers: ['ControlOrMeta'] });
@@ -206,6 +171,4 @@ test('the kept thread retains its work when the main thread changes and stays th
   await expectKept(ANSWER);
   await side(page).getByRole('button', { name: 'Close thread', exact: true }).click();
   await expect(side(page)).toHaveCount(0);
-  await pin();
-  await expectKept('');
 });

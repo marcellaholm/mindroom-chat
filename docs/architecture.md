@@ -126,10 +126,10 @@ All and Space restore up to 5,000 distinct roots across their eligible rooms, sa
 
 Full-thread Previous and Next preserve a recoverable composer draft but wait for a workflow answer to be cleared or a media edit to be cancelled or saved.
 An in-flight attachment preparation can still hold stepping, and stepping is unavailable while a side thread is kept.
-Back and a committed phone swipe explicitly leave the thread; returning restores the composer draft, not an unsent workflow answer.
+Back and a committed phone swipe explicitly leave the thread; returning restores the composer draft.
 A cancelled swipe leaves both editors in place.
 Changing the main thread or switching between rooms in the same view can leave the side editor mounted and does not make its answer a reason to block the main navigation.
-Moving between a room and an All threads overview remounts the kept thread, so its draft and the account-wide pin return but its unsent answer does not.
+Moving between a room and an All threads overview restores the kept thread's composer draft and pin.
 Replacing the kept thread waits for unfinished work in that panel; explicitly closing it removes the pin without a navigation hold.
 
 ### Searching downloaded history
