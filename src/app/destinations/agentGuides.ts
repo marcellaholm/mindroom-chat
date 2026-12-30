@@ -495,6 +495,16 @@ export function agentGuides(t: Translate, keys: (id: ShortcutId) => string): Gui
       link('dialog/tour', t('tour.help.showHow'), { level: 'full', step: 'filters' })
     ),
     guide(
+      'voice-input-buttons',
+      'messages',
+      'How do I choose which voice input buttons appear?',
+      `Go to ${t('settings.title')} → ${t('nav.chats')} → “${t('featureUi.settings.voiceInputButtons.title')}”. Open the choice menu and pick “${t('featureUi.settings.voiceInputButtons.both')}”, “${t('featureUi.settings.voiceInputButtons.voice')}”, “${t('featureUi.settings.voiceInputButtons.dictation')}”, or “${t('featureUi.settings.voiceInputButtons.neither')}”. This changes the buttons shown for your account, not the shortcuts or where dictation is transcribed.`,
+      ['microphone', 'dictation', 'record', 'hide voice buttons'],
+      link('settings/chats', t('featureUi.settings.voiceInputButtons.title'), {
+        setting: 'voiceInputButtons',
+      })
+    ),
+    guide(
       'voice-message',
       'messages',
       'How do I record a voice message?',

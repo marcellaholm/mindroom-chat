@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import React, { createRef } from 'react';
 import { Provider, createStore } from 'jotai';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { Room } from 'matrix-js-sdk';
 import { createEditor, type Editor } from 'slate';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ScreenSize, ScreenSizeProvider } from '../../lib/hooks/useScreenSize';
 import type { MatrixClient } from 'matrix-js-sdk';
+import { roamingAccountContentAtom } from '../../preferences/roamingSettings';
 import type { ComposerActionsMenu, ComposerExtraVoiceAction } from '../ComposerActionsMenu';
 import { RoomInput } from '../RoomInput';
 import { composerUploadItemsAtom } from '../roomInputDrafts';
@@ -212,9 +213,6 @@ vi.mock('../../matrix/hooks/useMatrixClient', () => ({
   useMatrixClient: () => ({ getUserId: () => '@alice:example.org', getRoom: () => null }),
 }));
 vi.mock('../useTypingStatusUpdater', () => ({ useTypingStatusUpdater: () => vi.fn() }));
-vi.mock('../../preferences/useSetting', () => ({
-  useSetting: (_atom: unknown, key: string) => [key === 'midTurnSend' ? 'auto' : false],
-}));
 vi.mock('../../event-store/threads/useThreadStreamingState', () => ({
   useThreadStreamingState: () => false,
 }));
@@ -288,7 +286,17 @@ const renderInput = (
   const editor = createEditor();
   editor.children = [{ type: 'paragraph', children: [{ text: opts.text ?? '' }] }] as never;
   const store = createStore();
-  return render(
+  const setVoiceButtons = (voiceInputButtons?: string) =>
+    act(() =>
+      store.set(roamingAccountContentAtom, {
+        version: 1,
+        isMarkdown: false,
+        midTurnSend: 'auto',
+        voiceInputButtons,
+      })
+    );
+  setVoiceButtons();
+  const result = render(
     <Provider store={store}>
       <ScreenSizeProvider value={opts.screenSize ?? ScreenSize.Desktop}>
         <RoomInput
@@ -304,6 +312,7 @@ const renderInput = (
       </ScreenSizeProvider>
     </Provider>
   );
+  return { ...result, setVoiceButtons };
 };
 
 beforeEach(() => {
@@ -462,14 +471,68 @@ describe('RoomInput dictation layout and submit guard', () => {
     expect(screen.queryByTestId('voice-btn')).toBeNull();
   });
 
+  it.each([ScreenSize.Desktop, ScreenSize.Mobile])(
+    'updates launch controls from account settings without losing Send (%s)',
+    (screenSize) => {
+      const phone = screenSize === ScreenSize.Mobile;
+      layoutState.hasSendableFiles = phone;
+      const { setVoiceButtons } = renderInput({
+        screenSize,
+        text: phone ? '' : 'Bring the chart.',
+      });
+      const controls = () => ({
+        inlineVoice: Boolean(screen.queryByTestId('voice-btn')),
+        menuVoice: Boolean(layoutState.actionsMenuVoiceAction),
+        dictate: Boolean(screen.queryByTestId('dictate-btn')),
+      });
+      expect(controls()).toEqual({ inlineVoice: false, menuVoice: true, dictate: true });
+
+      setVoiceButtons('voice');
+      expect(controls()).toEqual({ inlineVoice: phone, menuVoice: !phone, dictate: false });
+      expect(layoutState.sendAlone).toBe(phone);
+
+      setVoiceButtons('dictation');
+      expect(controls()).toEqual({ inlineVoice: false, menuVoice: false, dictate: true });
+      expect(layoutState.sendAlone).toBe(false);
+
+      setVoiceButtons('neither');
+      expect(controls()).toEqual({ inlineVoice: false, menuVoice: false, dictate: false });
+      expect(screen.getByTestId<HTMLButtonElement>('send-btn').disabled).toBe(false);
+      expect(layoutState.sendHasContent?.()).toBe(true);
+      expect(layoutState.sendAlone).toBe(phone);
+    }
+  );
+
+  it('hides phone launches while retaining Finish and Send for live dictation', () => {
+    layoutState.dictationCanSend = true;
+    const { setVoiceButtons } = renderInput({ screenSize: ScreenSize.Mobile });
+
+    setVoiceButtons('neither');
+    expect(screen.queryByTestId('dictate-btn')).toBeNull();
+    expect(layoutState.actionsMenuVoiceAction).toBeUndefined();
+    expect(screen.getByTestId('dictation-capsule')).toBeTruthy();
+    expect(useRoomInputDictation).toHaveBeenLastCalledWith(
+      expect.objectContaining({ voiceRestoreEnabled: true })
+    );
+    expect(layoutState.sendLabel).toBe('composer.dictation.finishAndSend');
+    fireEvent.click(screen.getByTestId('send-btn'));
+    expect(layoutState.handoffMock).toHaveBeenCalledOnce();
+  });
+
   it('keeps Voice message in before and Send alone in after on phones when dictation is unavailable', () => {
     layoutState.dictationAvailable = false;
-    renderInput({ screenSize: ScreenSize.Mobile });
+    const { setVoiceButtons } = renderInput({ screenSize: ScreenSize.Mobile });
 
     expect(inSlot('before', 'voice-btn')).not.toBeNull();
     expect(layoutState.actionsMenuVoiceAction).toBeUndefined();
     expect(inSlot('after', 'dictate-btn')).toBeNull();
     expect(inSlot('after', 'send-btn')).not.toBeNull();
+    expect(layoutState.sendAlone).toBe(true);
+
+    setVoiceButtons('dictation');
+    expect(screen.queryByTestId('voice-btn')).toBeNull();
+    expect(screen.queryByTestId('dictate-btn')).toBeNull();
+    expect(layoutState.actionsMenuVoiceAction).toBeUndefined();
     expect(layoutState.sendAlone).toBe(true);
   });
 

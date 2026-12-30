@@ -84,7 +84,7 @@ const serverMock = vi.hoisted(
     overlay: 'none' | 'help' | 'other';
     defaultSessions: ClientSessions;
     sessions: ClientSessions | undefined;
-    lastTooltipProps: { label?: string; shortcut?: string } | undefined;
+    lastTooltipProps: { label?: string; shortcut?: string; hint?: string } | undefined;
     deleteCapture: ReturnType<typeof vi.fn<(id: string) => Promise<void>>>;
     releaseCapture: ReturnType<typeof vi.fn<(id: string) => void>>;
   } => {
@@ -169,13 +169,15 @@ vi.mock('../../ui/IconTooltip', () => ({
   IconTooltip: ({
     label,
     shortcut,
+    hint,
     children,
   }: {
     label: string;
     shortcut?: string;
+    hint?: string;
     children: (ref: () => void) => React.ReactNode;
   }) => {
-    serverMock.lastTooltipProps = { label, shortcut };
+    serverMock.lastTooltipProps = { label, shortcut, hint };
     return children(() => undefined);
   },
 }));
@@ -787,6 +789,7 @@ describe('useRoomInputDictation', () => {
     expect(microphone.disabled).toBe(true);
     expect(getFeature().start()).toBe(false);
     expect(prepareNativeIOSSpeech).not.toHaveBeenCalled();
+    expect(microphone.getAttribute('aria-description')).toBe('composer.dictation.onDevice');
     act(() => setPhase('failed'));
     expect(store.get(activeCallAtom)).toBe(active);
     expect(microphone.disabled).toBe(false);
@@ -884,6 +887,23 @@ describe('useRoomInputDictation', () => {
     }
   );
 
+  it('labels a recovered dictation only while the confirmed route matches its target', () => {
+    const store = createStore();
+    const { session } = createMockSession({
+      initial: { phase: 'paused', recovered: true },
+      target: { key: 'https://mr.example' },
+    });
+    restoreLiveCapture(store, { kind: 'dictation', session });
+    const { forceRerender } = renderHarness(makeSlateEditor(), store, session);
+    expect(screen.getByText('composer.dictation.onServer')).toBeTruthy();
+
+    serverMock.apiUrl = 'https://other.example';
+    forceRerender();
+    expect(screen.queryByText('composer.dictation.onServer')).toBeNull();
+    expect(screen.getByRole('button', { name: 'composer.dictation.cancel' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'composer.dictation.finish' })).toBeTruthy();
+  });
+
   it('hides the button completely when dictation is unavailable', () => {
     serverMock.available = false;
     const editor = makeSlateEditor();
@@ -910,6 +930,7 @@ describe('useRoomInputDictation', () => {
     const btn = screen.getByLabelText<HTMLButtonElement>('composer.dictation.label');
     expect(getFeature().available).toBe(true);
     expect(btn.disabled).toBe(true);
+    expect(btn.hasAttribute('aria-description')).toBe(false);
     expect(getFeature().start()).toBe(false);
     expect(session.start).not.toHaveBeenCalled();
 
@@ -934,6 +955,7 @@ describe('useRoomInputDictation', () => {
     serverMock.confirmed = true;
     forceRerender();
     expect(btn.disabled).toBe(false);
+    expect(btn.getAttribute('aria-description')).toBe('composer.dictation.onServer');
     act(() => {
       expect(getFeature().start()).toBe(true);
     });
@@ -954,9 +976,11 @@ describe('useRoomInputDictation', () => {
     );
     expect(btn.disabled).toBe(true);
     expect(btn.hasAttribute('aria-keyshortcuts')).toBe(false);
+    expect(btn.hasAttribute('aria-description')).toBe(false);
     expect(serverMock.lastTooltipProps).toEqual({
       label: 'composer.dictation.temporarilyUnavailable',
       shortcut: undefined,
+      hint: undefined,
     });
     expect(getFeature().start()).toBe(false);
     expect(session.start).not.toHaveBeenCalled();
@@ -969,6 +993,7 @@ describe('useRoomInputDictation', () => {
     expect(serverMock.lastTooltipProps).toEqual({
       label: 'composer.dictation.label',
       shortcut: 'dictate',
+      hint: 'composer.dictation.onServer',
     });
   });
 

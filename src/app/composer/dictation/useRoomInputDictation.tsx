@@ -922,9 +922,14 @@ export const useRoomInputDictation = ({
     ? t('composer.dictation.temporarilyUnavailable')
     : t('composer.dictation.label');
   const shortcut = temporarilyUnavailable ? undefined : ('dictate' as const);
+  let transcriptionLocation: string | undefined;
+  if (provider && !temporarilyUnavailable) {
+    if (mode === 'native-ios') transcriptionLocation = t('composer.dictation.onDevice');
+    if (mode === 'server') transcriptionLocation = t('composer.dictation.onServer');
+  }
 
   const button = available ? (
-    <IconTooltip label={label} position="Top" shortcut={shortcut}>
+    <IconTooltip label={label} hint={transcriptionLocation} position="Top" shortcut={shortcut}>
       {(triggerRef) => (
         <IconButton
           ref={triggerRef}
@@ -948,6 +953,7 @@ export const useRoomInputDictation = ({
           radii="300"
           disabled={disabled}
           aria-label={label}
+          aria-description={transcriptionLocation}
           aria-pressed={active}
           {...shortcutAttributes(shortcut)}
           className={ComposerIconButton}
@@ -970,6 +976,11 @@ export const useRoomInputDictation = ({
         {showLiveCapsule && (
           <ConnectedDictationCapsule
             displaySession={displaySession}
+            transcriptionLocation={
+              provider && matchesDictationTarget(displaySession?.getTarget(), provider.target)
+                ? transcriptionLocation
+                : undefined
+            }
             voiceFallbackError={voiceFallbackError}
             localNotice={localNotice}
             showingLive={showingLive}

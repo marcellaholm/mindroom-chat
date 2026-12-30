@@ -864,6 +864,7 @@
         "usage": "token, costo, prezzo, modello, chiamate a strumenti, sottoagenti, attività in background",
         "plugins": "plugin, estensioni, componenti aggiuntivi, integrazioni",
         "appUpdates": "aggiornamento, aggiornamenti, versione, riavvia",
+        "voiceInputButtons": "dettatura, messaggio vocale, microfono, editor",
         "iosMicrophonePriority": "microfono, mic, AirPods, Bluetooth, audio, dettatura, voce, messaggi vocali",
         "mediaCompression": "screenshot, registrazioni dello schermo, immagini, video, compressione, dimensione di caricamento",
         "autoZipLargeFiles": "zip, archivio, comprimi, json, csv, log, file grandi, dimensione di caricamento",
@@ -921,6 +922,14 @@
           "restricted": "Limitato",
           "unknown": "Non confermato"
         }
+      },
+      "voiceInputButtons": {
+        "title": "Pulsanti di input vocale",
+        "description": "Scegli quali pulsanti vocali mostrare nell’editor dei messaggi. Le scorciatoie da tastiera continuano a funzionare.",
+        "both": "Entrambi",
+        "voice": "Solo messaggi vocali",
+        "dictation": "Solo dettatura",
+        "neither": "Nessuno"
       },
       "iosMicrophonePriority": {
         "title": "Preferisci il microfono integrato",
@@ -3205,6 +3214,8 @@
     },
     "dictation": {
       "label": "Detta",
+      "onDevice": "Trascrizione su questo dispositivo",
+      "onServer": "Trascrizione sul server MindRoom",
       "temporarilyUnavailable": "Dettatura non disponibile — riconnessione in corso",
       "cancel": "Annulla dettatura",
       "pause": "Metti in pausa dettatura",

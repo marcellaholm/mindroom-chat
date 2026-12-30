@@ -848,6 +848,7 @@
         "usage": "tokens, kosten, prijs, model, toolaanroepen, subagenten, achtergrondtaken",
         "plugins": "plug-ins, plugins, extensies, add-ons, integraties",
         "appUpdates": "update, updates, bijwerken, versie, upgrade, herstart, opnieuw opstarten",
+        "voiceInputButtons": "dicteren, spraakbericht, microfoon, berichtveld",
         "iosMicrophonePriority": "microfoon, mic, AirPods, Bluetooth, audio, dicteren, spraak, spraakberichten",
         "mediaCompression": "schermafbeeldingen, schermopnamen, afbeeldingen, video’s, compressie, uploadgrootte",
         "autoZipLargeFiles": "zip, archief, comprimeren, json, csv, log, grote bestanden, uploadgrootte",
@@ -905,6 +906,14 @@
           "restricted": "Beperkt",
           "unknown": "Niet bevestigd"
         }
+      },
+      "voiceInputButtons": {
+        "title": "Spraakinvoerknoppen",
+        "description": "Kies welke spraakknoppen in het berichtveld verschijnen. Sneltoetsen blijven werken.",
+        "both": "Beide",
+        "voice": "Alleen spraakberichten",
+        "dictation": "Alleen dicteren",
+        "neither": "Geen"
       },
       "iosMicrophonePriority": {
         "title": "Voorkeur voor ingebouwde microfoon",
@@ -3111,6 +3120,8 @@
     },
     "dictation": {
       "label": "Dicteren",
+      "onDevice": "Transcriptie op dit apparaat",
+      "onServer": "Transcriptie op de MindRoom-server",
       "temporarilyUnavailable": "Dicteren niet beschikbaar — opnieuw verbinden",
       "cancel": "Dicteren annuleren",
       "pause": "Dicteren pauzeren",
