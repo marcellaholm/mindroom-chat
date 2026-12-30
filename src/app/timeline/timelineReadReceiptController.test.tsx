@@ -973,13 +973,15 @@ describe('useTimelineReadReceiptController bottom detection and receipts', () =>
     );
 
     it.each([
-      { gap: 0, current: '$arrival', reads: 1 },
-      { gap: 90, current: '$arrival', reads: 0 },
-      { gap: 0, current: '$detached', reads: 0 },
+      { trigger: 'refocus', gap: 0, current: '$arrival', reads: 1 },
+      { trigger: 'refocus', gap: 90, current: '$arrival', reads: 0 },
+      { trigger: 'refocus', gap: 0, current: '$detached', reads: 0 },
+      { trigger: 'read edge', gap: 0, current: '$arrival', reads: 1 },
+      { trigger: 'read edge', gap: 0, current: '$detached', reads: 0 },
     ])(
-      'refocus with a detached divider and receipt $current at gap $gap',
-      ({ gap, current, reads }) => {
-        const { area } = focusArea(gap);
+      '$trigger with a detached divider and receipt $current at gap $gap',
+      ({ trigger, gap, current, reads }) => {
+        const { area, placeEdge } = focusArea(trigger === 'read edge' ? 90 : gap);
         const handleOpenEvent = vi.fn();
         mount(
           optionsWith({
@@ -990,7 +992,13 @@ describe('useTimelineReadReceiptController bottom detection and receipts', () =>
           })
         );
 
-        focusWindow();
+        if (trigger === 'read edge') {
+          reportObserver(readEdgeObserver(), false);
+          placeEdge(gap);
+          reportObserver(readEdgeObserver(), true);
+        } else {
+          focusWindow();
+        }
         runFrames();
         expect(handleOpenEvent).not.toHaveBeenCalled();
         expect(markMainTimelineAsRead).toHaveBeenCalledTimes(reads);
