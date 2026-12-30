@@ -297,7 +297,8 @@ const createBlockedCaptionAtom = (
         (raw === null
           ? removeStorageItemSafe(storage, storageKey)
           : setStorageItemSafe(storage, storageKey, raw));
-      set(cached, { draft: update, raw: saved ? raw : undefined });
+      // Removing stale storage does not save a memory-only caption.
+      set(cached, { draft: update, raw: saved && draft !== undefined ? raw : undefined });
     }
   );
 };

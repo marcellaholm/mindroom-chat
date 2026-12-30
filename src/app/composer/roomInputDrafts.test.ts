@@ -137,6 +137,38 @@ describe('message draft persistence', () => {
     expect(createStore().get(roomIdToMsgDraftAtomFamily(KEY))).toEqual([]);
   });
 
+  it('keeps an encrypted parked caption when another store writes to the same key', () => {
+    const first = createStore();
+    const second = createStore();
+    const blockedKey = getBlockedCaptionDraftKey(KEY);
+    const blocked = roomIdToMsgDraftAtomFamily(blockedKey);
+    const storageKey = getMsgDraftStorageKey(blockedKey);
+    const quote = [
+      {
+        type: 'paragraph' as const,
+        children: [{ text: 'Private quote', fromEncryptedMessage: true as const }],
+      },
+    ];
+    first.set(blocked, draft);
+    expect(values.has(storageKey)).toBe(true);
+    parkUploadDraft(first, { key: KEY, items: [], fragment: quote });
+    expect(values.has(storageKey)).toBe(false);
+    parkUploadDraft(second, { key: KEY, items: [], fragment: draft });
+    expect(readBlockedCaption(second, KEY)).toEqual(draft);
+    expect(readBlockedCaption(first, KEY)).toEqual([...draft, ...quote]);
+  });
+
+  it('still refreshes an ordinarily cleared parked caption from another store', () => {
+    const first = createStore();
+    const second = createStore();
+    const blocked = roomIdToMsgDraftAtomFamily(getBlockedCaptionDraftKey(KEY));
+    first.set(blocked, draft);
+    first.set(blocked, []);
+    expect(values.size).toBe(0);
+    parkUploadDraft(second, { key: KEY, items: [], fragment: draft });
+    expect(readBlockedCaption(first, KEY)).toEqual(draft);
+  });
+
   it('revokes stale writes after account cleanup while permitting a fresh session', () => {
     const store = createStore();
     const staleAtom = roomIdToMsgDraftAtomFamily(KEY);

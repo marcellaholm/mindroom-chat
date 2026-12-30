@@ -390,6 +390,49 @@ it('gives a read side question its own card again when its snooze ends', () => {
   expect(screen.queryByRole('button', { name: 'threadFork.sideQuestionCount' })).toBeNull();
 });
 
+it.each(['press', 'menu'] as const)(
+  'keeps the current side question card until %s ends without blocking an active question',
+  async (hold) => {
+    seedSideQuestion();
+    const ids = ['$a', sideQuestion];
+    const draw = (isStreaming: boolean) => {
+      const records = recordsFor(ids);
+      records.get(sideQuestion)!.status.isStreaming = isStreaming;
+      return view(ids, false, room, undefined, false, false, records);
+    };
+    const { container, rerender } = render(draw(hold === 'menu'));
+    const list = () => container.querySelector('[data-compact-room-view] > div')!;
+    const card = (id: string) =>
+      container.querySelector<HTMLElement>(`[data-thread-root-id="${id}"]`);
+    const chip = () => screen.queryByRole('button', { name: 'threadFork.sideQuestionCount' });
+    let release: () => void;
+    if (hold === 'press') {
+      expect(card(sideQuestion)).toBeNull();
+      expect(chip()).not.toBeNull();
+      fireEvent.pointerDown(card('$a')!, { isPrimary: true });
+      rerender(draw(true));
+      release = () => {
+        fireEvent.pointerUp(list());
+        fireEvent.click(list());
+      };
+    } else {
+      fireEvent.contextMenu(card(sideQuestion)!);
+      const dismiss = await screen.findByRole('button', { name: 'Close menu' });
+      release = () => fireEvent.click(dismiss);
+    }
+    expect(list().getAttribute('data-order-held')).toBe('true');
+    const visible = card(sideQuestion);
+    expect(visible).not.toBeNull();
+    expect(chip()).toBeNull();
+    rerender(draw(false));
+    expect(card(sideQuestion)).toBe(visible);
+    expect(chip()).toBeNull();
+    release();
+    expect(card(sideQuestion)).toBeNull();
+    expect(chip()).not.toBeNull();
+  }
+);
+
 describe('Compact order while scanning with the mouse', () => {
   const ids = ['$a', '$b', '$c'];
   const mouse = { pointerType: 'mouse', pointerId: 1, isPrimary: true };

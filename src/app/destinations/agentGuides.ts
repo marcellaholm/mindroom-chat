@@ -309,7 +309,11 @@ export function agentGuides(t: Translate, keys: (id: ShortcutId) => string): Gui
       'ask-on-the-side',
       'threads',
       'How do I ask a side question without changing the current thread?',
-      `In an open thread, go to “${t('threadActions.more')}” (⋮) → “${t('thread.askOnTheSide')}” when offered. Write your question and choose “${t('composer.sendMessage')}” to start a separate thread from the latest message. You can also select text first to quote it in your question.`,
+      `In an open thread, choose “${t('threadActions.more')}” (⋮) → “${t('thread.askOnTheSide')}” when offered to start a draft from the latest message. ` +
+        `To quote a passage instead, select the text and press the separate “${t('thread.askOnTheSide')}” button above the message box. ` +
+        `Opening the draft sends nothing. ` +
+        `Write your question and press “${t('composer.sendMessage')}” to create the side thread. ` +
+        `In Compact, if a question is grouped under its parent, open the side questions menu on the parent’s card and choose the question.`,
       ['side question', 'branch', 'follow-up', 'fork']
     ),
     guide(

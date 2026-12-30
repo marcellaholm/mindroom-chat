@@ -65,7 +65,8 @@ function useCompactSideQuestions(
   sections: readonly CompactThreadSection[] | undefined,
   shownRows: readonly string[],
   getRecord: (id: string) => ThreadRecord | undefined,
-  pins: ReadonlySet<string>
+  pins: ReadonlySet<string>,
+  heldVisibleRows: readonly string[] | undefined
 ) {
   // A folded section's questions still belong in the menu of a parent that shows its card.
   const rows = useMemo(
@@ -77,10 +78,12 @@ function useCompactSideQuestions(
     const forks = new Map<string, ThreadFork & { parentId: string }>();
     if (!room) return forks;
     const displayed = new Set(shownRows);
+    const held = heldVisibleRows && new Set(heldVisibleRows);
     for (const id of rows) {
       const status = getRecord(id)?.status;
       if (
         !status ||
+        (held?.has(id) && displayed.has(id)) ||
         pins.has(id) ||
         status.isUnread ||
         status.isStreaming ||
@@ -102,7 +105,7 @@ function useCompactSideQuestions(
       }
     }
     return forks;
-  }, [getRecord, now, pins, room, rows, shownRows]);
+  }, [getRecord, heldVisibleRows, now, pins, room, rows, shownRows]);
   const ids = useMemo(() => [...candidates.keys()], [candidates]);
   const waiting = useWaitingThreadIds(room, room?.client, room?.myUserId, ids);
   return useMemo(() => {
@@ -204,6 +207,7 @@ type ShownOrder = {
   sections?: readonly CompactThreadSection[];
   needsYouActivityTs?: ReadonlyMap<string, number>;
   rows: readonly string[];
+  visibleRows: readonly string[];
   provisional: boolean;
   tiers?: ReturnType<typeof compactListTiers>;
 };
@@ -415,27 +419,6 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
     }
     return timestamps ?? liveNeedsYouActivityTs;
   }, [columnsShown, getHeldOrder, heldSections, liveNeedsYouActivityTs]);
-  useLayoutEffect(() => {
-    shownRef.current = {
-      scopeKey,
-      filterScopeKey,
-      sections: heldSections,
-      needsYouActivityTs: columnNeedsYouActivityTs,
-      rows: shownRows,
-      provisional: deferArrivals || (restorePending && shownRows.length > 0),
-      tiers,
-    };
-  }, [
-    columnNeedsYouActivityTs,
-    deferArrivals,
-    filterScopeKey,
-    heldSections,
-    restorePending,
-    scopeKey,
-    shownRows,
-    tiers,
-  ]);
-
   // Only show the folded notice when no cards are displayed, including while the order is held.
   const notice =
     props.notice ??
@@ -447,13 +430,14 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
   const emptyNeedsYouLabel = emptyCopyReady
     ? t(props.emptyNeedsYouFiltered ? 'threadNav.emptyNeedsYouFiltered' : 'threadNav.emptyNeedsYou')
     : undefined;
-  // Group only once the room's filters, limits, held order and folds choose the visible rows.
+  // Group after filters and folds, but don't turn a card the user could be pressing into a chip.
   const { groups, keep } = useCompactSideQuestions(
     room,
     heldSections,
     shownRows,
     props.getRecord,
-    pins
+    pins,
+    hardHeld ? held?.visibleRows : undefined
   );
   const [visibleRows, layoutSections, layoutTiers, countSections] = useMemo(() => {
     if (!groups.size) return [shownRows, heldSections, tiers, sections] as const;
@@ -472,6 +456,28 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
       filter(sections),
     ] as const;
   }, [groups, heldSections, keep, sections, shownRows, tiers]);
+  useLayoutEffect(() => {
+    shownRef.current = {
+      scopeKey,
+      filterScopeKey,
+      sections: heldSections,
+      needsYouActivityTs: columnNeedsYouActivityTs,
+      rows: shownRows,
+      visibleRows,
+      provisional: deferArrivals || (restorePending && shownRows.length > 0),
+      tiers,
+    };
+  }, [
+    columnNeedsYouActivityTs,
+    deferArrivals,
+    filterScopeKey,
+    heldSections,
+    restorePending,
+    scopeKey,
+    shownRows,
+    tiers,
+    visibleRows,
+  ]);
   const flatGroups = useCallback(
     (now: number | undefined, stale?: CompactStaleBoundary) =>
       layoutTiers
