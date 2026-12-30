@@ -1078,6 +1078,59 @@ for (const scenario of ['title', 'pinned menu', 'remote pin'] as const) {
   });
 }
 
+test('keeps keyboard focus when a Compact side question leaves its open menu', async ({ page }) => {
+  test.setTimeout(100_000);
+  const { rootId, replyId, owner, roomId, agentMessage } = await setup(page);
+  const makeQuestion = async (text: string) => {
+    const fork = await sendRoomMessage(homeserver, owner.accessToken, roomId, {
+      msgtype: 'm.text',
+      body: text,
+      'io.mindroom.fork': { thread_id: rootId, event_id: replyId, kind: 'side' },
+    });
+    const answer = await agentMessage(replyTo(fork, 'Use the fern.'));
+    await postReadReceipt(homeserver, owner.accessToken, roomId, answer, fork);
+    await postReadReceipt(homeserver, owner.accessToken, roomId, fork);
+    return fork;
+  };
+  const first = await makeQuestion(question);
+  const second = await makeQuestion('How often should we water it?');
+  await sendStateEvent(homeserver, owner.accessToken, roomId, 'm.room.pinned_events', '', {
+    pinned: [rootId],
+  });
+  await page.goto(`/home/${encodeURIComponent(roomId)}/`);
+  await setRoomCompact(page, true);
+  const list = page.locator('[data-compact-room-view]');
+  const card = list.locator(`[data-pinned-threads] [data-thread-root-id="${rootId}"]`);
+  const chip = list.getByRole('button', { name: '2 side questions' });
+  const menu = page.getByRole('menu', { name: /side questions?/ });
+  const entry = (id: string) => menu.locator(`[data-fork-thread-id="${id}"]`);
+
+  await chip.click();
+  await expect(menu).toBeVisible();
+  await expect(menu.locator(':focus')).toHaveCount(0);
+  await page.mouse.click(5, 5);
+  await expect(menu).toHaveCount(0);
+
+  await chip.press('Enter');
+  await expect(menu.getByRole('menuitem').first()).toBeFocused();
+  const focusedFirst = await entry(first).evaluate((el) => el === document.activeElement);
+  const [removed, survivor] = focusedFirst ? [first, second] : [second, first];
+  await agentMessage(replyTo(removed, 'Move it beside the north window.'));
+  await expect(entry(removed)).toHaveCount(0);
+  await expect(entry(survivor)).toBeFocused();
+  await expect(page).toHaveURL((url) => !url.searchParams.has('threadId'));
+
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await list.getByRole('button', { name: '1 side question', exact: true }).click();
+  await page.keyboard.press('Tab');
+  await expect(entry(survivor)).toBeFocused();
+  await agentMessage(replyTo(survivor, 'Check its soil every morning.'));
+  await expect(menu).toHaveCount(0);
+  await expect(card).toBeFocused();
+  await expect(page).toHaveURL((url) => !url.searchParams.has('threadId'));
+});
+
 for (const phone of [false, true]) {
   test.describe(`side questions in Compact (${phone ? 'phone' : 'desktop'})`, () => {
     if (phone) test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });

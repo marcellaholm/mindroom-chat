@@ -71,8 +71,6 @@ const room = {
   roomId: ROOM_ID,
   myUserId: ME,
   client: {},
-  getThread: () => null,
-  findEventById: () => undefined,
 } as unknown as Room;
 
 const record = (rootId: string, status: Partial<ThreadStatusSnapshot> = {}): ThreadRecord =>

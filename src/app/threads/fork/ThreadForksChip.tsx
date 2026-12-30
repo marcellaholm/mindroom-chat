@@ -60,6 +60,7 @@ export function ThreadForksChip({
     count: forks.length,
   });
   const [anchor, setAnchor] = useState<RectCords>();
+  const menuHadFocus = useRef(false);
   const menuRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(
     () => () => {
@@ -86,6 +87,7 @@ export function ThreadForksChip({
         // Never flush under the message, as the thread badge keeps off it.
         style={{ marginBlockStart: config.space.S200, ...(onOpen && { alignSelf: 'flex-start' }) }}
         onClick={({ currentTarget }) => {
+          menuHadFocus.current = false;
           if (getFocusFallback)
             setOverlayOpenerFallback(currentTarget, () => getFocusFallback() ?? false);
           setAnchor(currentTarget.getBoundingClientRect());
@@ -106,13 +108,24 @@ export function ThreadForksChip({
           content={
             <FocusTrap
               focusTrapOptions={{
-                initialFocus: false,
+                initialFocus: () => {
+                  const doc = menuRef.current?.ownerDocument;
+                  return menuHadFocus.current && doc && doc.activeElement === doc.body
+                    ? undefined
+                    : false;
+                },
                 returnFocusOnDeactivate: false,
                 clickOutsideDeactivates: closeMenu,
                 escapeDeactivates: closeMenu,
               }}
             >
-              <Menu role="menu" aria-label={label}>
+              <Menu
+                role="menu"
+                aria-label={label}
+                onFocus={() => {
+                  menuHadFocus.current = true;
+                }}
+              >
                 <MenuGroup>
                   {forks.map((fork) => (
                     <ForkEntry
