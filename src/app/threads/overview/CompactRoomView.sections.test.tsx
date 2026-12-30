@@ -162,8 +162,7 @@ const view = (
   filterScopeKey?: string,
   columnsMode = false,
   listTimeBandsEnabled = false,
-  threadRecordMap: ReadonlyMap<string, ThreadRecord> = new Map(),
-  sideQuestionsNow = 0
+  threadRecordMap: ReadonlyMap<string, ThreadRecord> = new Map()
 ) => (
   <CompactRoomView
     room={activeRoom}
@@ -172,7 +171,7 @@ const view = (
     listTimeBandsEnabled={listTimeBandsEnabled}
     onThreadClick={vi.fn()}
     compactRoomScrollStateRef={{ current: viewMemory }}
-    sideQuestionsNow={sideQuestionsNow}
+    groupSideQuestions
     sectionsNow={sections ? NOW : undefined}
     columnsMode={columnsMode}
     filterScopeKey={filterScopeKey}
@@ -398,7 +397,7 @@ it('shows a filtered-out side question as a card as soon as its snooze ends', ()
   records.get(sideQuestion)!.status.snoozedUntilTs = until;
   function FilteredCompact() {
     const now = useSnoozeNow([until]);
-    return view(now < until ? ['$a'] : ids, false, room, undefined, false, false, records, now);
+    return view(now < until ? ['$a'] : ids, false, room, undefined, false, false, records);
   }
   const { container } = render(<FilteredCompact />);
   const card = () => container.querySelector(`[data-thread-root-id="${sideQuestion}"]`);
@@ -423,7 +422,7 @@ it('keeps a grouped child in the chip through the pressed parent click', () => {
         room={room}
         threadRootIds={ids}
         threadRecordMap={records}
-        sideQuestionsNow={0}
+        groupSideQuestions
         onThreadClick={onThreadClick}
         compactRoomScrollStateRef={{ current: viewMemory }}
       />

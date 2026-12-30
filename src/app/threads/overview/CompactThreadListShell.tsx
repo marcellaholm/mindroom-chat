@@ -62,7 +62,7 @@ type CardInteraction = {
 
 function useCompactSideQuestions(
   room: Room | undefined,
-  now: number | undefined,
+  enabled: boolean,
   sections: readonly CompactThreadSection[] | undefined,
   shownRows: readonly string[],
   getRecord: (id: string) => ThreadRecord | undefined,
@@ -71,7 +71,7 @@ function useCompactSideQuestions(
 ) {
   const candidates = useMemo(() => {
     const forks = new Map<string, ThreadFork & { parentId: string }>();
-    if (!room || now === undefined) return forks;
+    if (!room || !enabled) return forks;
     const displayed = new Set(shownRows);
     const held = heldVisibleRows && new Set(heldVisibleRows);
     // Folded questions still belong in the menu of a parent whose card shows.
@@ -88,8 +88,8 @@ function useCompactSideQuestions(
         status.hasWaitingSignal ||
         status.hasFailedSend ||
         status.hasPendingSend ||
-        // An unresolved question whose snooze ended was put off to be seen again.
-        (!status.isResolved && status.snoozedUntilTs !== undefined && status.snoozedUntilTs <= now)
+        // Keep the Later card and let the question come back as a card at its wake time.
+        (!status.isResolved && status.snoozedUntilTs !== undefined)
       )
         continue;
       const event = getThreadRootCandidate(room, id);
@@ -108,7 +108,7 @@ function useCompactSideQuestions(
       }
     }
     return forks;
-  }, [getRecord, heldVisibleRows, now, pins, room, sections, shownRows]);
+  }, [enabled, getRecord, heldVisibleRows, pins, room, sections, shownRows]);
   const ids = useMemo(() => [...candidates.keys()], [candidates]);
   const waiting = useWaitingThreadIds(room, room?.client, room?.myUserId, ids, getRecord);
   return useMemo(() => {
@@ -132,8 +132,8 @@ function useCompactSideQuestions(
 
 type CompactThreadListShellProps = {
   variant: 'room' | 'page';
-  /** Opt in to side grouping using the room index's workflow clock. */
-  sideQuestionsNow?: number;
+  /** Group quiet side questions under their parent in the Compact room. */
+  groupSideQuestions?: boolean;
   scopeKey: string;
   hostRef?: RefObject<HTMLDivElement | null>;
   hostClassName?: string;
@@ -235,7 +235,7 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
     getActivityTs,
     getCardId,
     getRecord,
-    sideQuestionsNow,
+    groupSideQuestions = false,
   } = props;
   const internalHostRef = useRef<HTMLDivElement>(null);
   const resolvedHostRef = props.hostRef ?? internalHostRef;
@@ -440,7 +440,7 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
   // Group after filters and folds, but don't turn a card the user could be pressing into a chip.
   const liveGroups = useCompactSideQuestions(
     room,
-    sideQuestionsNow,
+    groupSideQuestions,
     heldSections,
     shownRows,
     getRecord,
@@ -449,7 +449,7 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
   );
   // A promotion can move the pressed button, even if its card stays in the same order.
   const pressedGroups =
-    sideQuestionsNow !== undefined && !passive && pointerPressed ? held?.sideGroups : undefined;
+    groupSideQuestions && !passive && pointerPressed ? held?.sideGroups : undefined;
   const groups = useMemo(() => {
     if (!pressedGroups || !room) return liveGroups;
     if (!pressedGroups.size) return pressedGroups;

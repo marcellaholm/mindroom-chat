@@ -1131,6 +1131,60 @@ test('keeps keyboard focus when a Compact side question leaves its open menu', a
   await expect(page).toHaveURL((url) => !url.searchParams.has('threadId'));
 });
 
+test('keeps a snoozed side question in Later until unsnoozed', async ({ page }) => {
+  test.setTimeout(240_000);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const { rootId, replyId, owner, roomId, agentMessage } = await setup(page);
+  const fork = await sendRoomMessage(homeserver, owner.accessToken, roomId, {
+    msgtype: 'm.text',
+    body: question,
+    'io.mindroom.fork': { thread_id: rootId, event_id: replyId, kind: 'side' },
+  });
+  const answer = await agentMessage(replyTo(fork, 'A bird’s nest fern would do nicely.'));
+  await postReadReceipt(homeserver, owner.accessToken, roomId, answer, fork);
+  await postReadReceipt(homeserver, owner.accessToken, roomId, fork);
+  await page.goto(`/home/${encodeURIComponent(roomId)}/`);
+  await setRoomCompact(page, true);
+  const list = page.locator('[data-compact-room-view]');
+  const chip = list.getByRole('button', { name: '1 side question', exact: true });
+  const layout = page.getByRole('group', { name: 'Thread layout' });
+  await layout.getByRole('button', { name: 'Group', exact: true }).click();
+  await expect(chip).toBeVisible();
+
+  const snooze = (content: Record<string, unknown>) =>
+    sendStateEvent(
+      homeserver,
+      owner.accessToken,
+      roomId,
+      'com.mindroom.thread.tags',
+      JSON.stringify([fork, 'snoozed']),
+      content
+    );
+  await snooze({
+    set_by: owner.userId,
+    set_at: new Date().toISOString(),
+    data: { until: new Date(Date.now() + 3_600_000).toISOString() },
+  });
+  const card = list.locator(`[data-thread-root-id="${fork}"]`);
+  const laterCount = (bucket: Locator) =>
+    bucket.locator('[data-workflow-count="later"] > span:not([aria-hidden])');
+  const snoozed = card.locator('[data-thread-snoozed]');
+  await expect(laterCount(list.locator('[data-compact-section="later"]'))).toHaveText('1');
+  await expect(snoozed).toBeVisible();
+  await expect(chip).toHaveCount(0);
+
+  await layout.getByRole('button', { name: 'Columns', exact: true }).click();
+  const later = list.locator('[data-compact-column="later"]');
+  await expect(laterCount(later)).toHaveText('1');
+  await expect(
+    later.locator(`[data-thread-root-id="${fork}"] [data-thread-snoozed]`)
+  ).toBeVisible();
+
+  await snooze({});
+  await expect(chip).toBeVisible();
+  await expect(card).toHaveCount(0);
+});
+
 for (const phone of [false, true]) {
   test.describe(`side questions in Compact (${phone ? 'phone' : 'desktop'})`, () => {
     if (phone) test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
