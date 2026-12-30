@@ -441,9 +441,14 @@ const readOnFocus = async (page: Page, browserName: string) => {
   expect(receipts, 'one receipt despite repeated focus notifications').toEqual(followUpReceipt);
 };
 
-/** A second Matrix session can read a main-only room while the browser is in older history. */
-const readAcrossClients = async (page: Page, browserName: string, partialAdvance = false) => {
-  const scenario = `${browserName}_${partialAdvance ? 'partial' : 'history'}`;
+/** A second Matrix session can advance the read position without moving the open timeline. */
+const readAcrossClients = async (
+  page: Page,
+  browserName: string,
+  mode: 'history' | 'partial' | 'visible' | 'thread-only' = 'history'
+) => {
+  const scenario = `${browserName}_${mode}`;
+  const partialAdvance = mode === 'partial';
   const reader = await registerAndLogin(`${scenario}_reader`);
   const writer = await registerAndLogin(`${scenario}_writer`);
   const roomName = `Quay Watch ${browserName} ${RUN}`;
@@ -465,6 +470,7 @@ const readAcrossClients = async (page: Page, browserName: string, partialAdvance
   // The API session is separate from the device signed in by the browser below.
   await postReadReceipt(HOMESERVER, reader.accessToken, roomId, prior, 'main');
   let second = '';
+  let fourth = '';
   let newest = '';
   for (let index = 1; index <= 5; index += 1) {
     // eslint-disable-next-line no-await-in-loop
@@ -479,6 +485,15 @@ const readAcrossClients = async (page: Page, browserName: string, partialAdvance
       ].join('\n\n')
     );
     if (index === 2) second = newest;
+    if (index === 4) fourth = newest;
+  }
+  if (mode === 'thread-only') {
+    await sendRoomMessage(
+      HOMESERVER,
+      writer.accessToken,
+      roomId,
+      answerIn(prior, 'The boat is back.')
+    );
   }
 
   const older = deferred<void>();
@@ -493,6 +508,8 @@ const readAcrossClients = async (page: Page, browserName: string, partialAdvance
   );
   const latest = inTimeline(page, 'Watch report 5:');
   const jump = page.getByRole('button', { name: 'Jump to Unread', exact: true });
+  const mark = page.getByRole('button', { name: 'Mark as Read', exact: true });
+  const threadCount = mode === 'thread-only' ? 1 : 0;
   try {
     await shortenSyncPolls(page);
     await loginWithPassword(page, {
@@ -510,9 +527,8 @@ const readAcrossClients = async (page: Page, browserName: string, partialAdvance
 
     // At the newest row without the prior marker, focus must not discard the unread history.
     await refocusWindow(page);
-    await expectUnreadCounts(page, reader, roomId, roomName, 5);
+    await expectUnreadCounts(page, reader, roomId, roomName, 5 + threadCount);
     await syncRoundTrips(page);
-    expect(await badgeAndServer(page, reader, roomId, roomName)).toEqual({ badge: 5, server: 5 });
     expect(receipts, 'refocus with the prior marker still unloaded').toEqual([]);
 
     // Keep the browser blurred until the explicit jump; the advance alone must not move it.
@@ -551,8 +567,48 @@ const readAcrossClients = async (page: Page, browserName: string, partialAdvance
     await blurWindow(page);
     await refocusWindow(page);
     await syncRoundTrips(page);
-    await expectUnreadCounts(page, reader, roomId, roomName, partialAdvance ? 3 : 5);
+    await expectUnreadCounts(
+      page,
+      reader,
+      roomId,
+      roomName,
+      (partialAdvance ? 3 : 5) + threadCount
+    );
     expect(receipts, 'refocus while reading older rows').toEqual([]);
+
+    if (mode === 'visible') {
+      await expect(latest).not.toBeInViewport();
+      await expect(jump).toBeHidden();
+      const beforeAdvance = await firstUnread.boundingBox();
+      if (!beforeAdvance) throw new Error('Expected the old unread row to be visible');
+      await blurWindow(page);
+      await Promise.all([
+        waitForMainReceipt(page, roomId, reader.userId, fourth),
+        postReadReceipt(HOMESERVER, reader.accessToken, roomId, fourth, 'main'),
+      ]);
+      await syncRoundTrips(page);
+      await expectUnreadCounts(page, reader, roomId, roomName, 1);
+      expect(await unreadLineInView(page)).toBe(true);
+      expect(await unreadLineRows(page)).toEqual([expect.stringContaining(firstUnreadText)]);
+      const afterAdvance = await firstUnread.boundingBox();
+      if (!afterAdvance)
+        throw new Error('The external receipt moved the old unread row out of view');
+      expect(Math.abs(afterAdvance.y - beforeAdvance.y)).toBeLessThanOrEqual(2);
+      await expect(latest).not.toBeInViewport();
+      await shot(page, `${scenario}-remote-advance`);
+      await expect(jump).toBeVisible({ timeout: 5_000 });
+      await expect(mark).toBeVisible();
+      await jump.click();
+      await expect(latest).toBeInViewport();
+      await expect.poll(() => unreadLineInView(page)).toBe(true);
+      expect(await unreadLineRows(page)).toEqual([expect.stringContaining('Watch report 5:')]);
+      await expect(jump).toBeHidden();
+      await shot(page, `${scenario}-after-jump`);
+      await syncRoundTrips(page);
+      await expectUnreadCounts(page, reader, roomId, roomName, 1);
+      expect(receipts, 'the browser did not advance the main receipt').toEqual([]);
+      return;
+    }
 
     const beforeClear = await firstUnread.boundingBox();
     if (!beforeClear) throw new Error('Expected the first unread row to be visible');
@@ -561,14 +617,31 @@ const readAcrossClients = async (page: Page, browserName: string, partialAdvance
       postReadReceipt(HOMESERVER, reader.accessToken, roomId, newest, 'main'),
     ]);
     await syncRoundTrips(page);
-    await expectUnreadCounts(page, reader, roomId, roomName, 0);
+    await expectUnreadCounts(page, reader, roomId, roomName, threadCount);
     expect(await unreadLineInView(page)).toBe(true);
     await expect.poll(async () => (await scrollArea(page)).gap).toBeGreaterThan(2);
     const afterClear = await firstUnread.boundingBox();
     if (!afterClear) throw new Error('The external receipt moved the first unread row out of view');
     expect(Math.abs(afterClear.y - beforeClear.y)).toBeLessThanOrEqual(2);
+    if (mode === 'thread-only') await blurWindow(page);
     await backToBottom(page);
     await expect(latest).toBeInViewport();
+    if (mode === 'thread-only') {
+      await expect.poll(() => unreadLineInView(page)).toBe(false);
+      await expect(jump).toBeVisible();
+      await expect(mark).toBeVisible();
+      await shot(page, `${scenario}-remote-clear`);
+      await jump.click();
+      await expect.poll(() => unreadLineInView(page), { timeout: 5_000 }).toBe(true);
+      expect(await unreadLineRows(page)).toEqual([expect.stringContaining(firstUnreadText)]);
+      await shot(page, `${scenario}-after-jump`);
+      await backToBottom(page);
+      await expect(mark).toBeVisible();
+      await syncRoundTrips(page);
+      await expectUnreadCounts(page, reader, roomId, roomName, threadCount);
+      expect(receipts, 'jumping to the old divider did not read the thread').toEqual([]);
+      return;
+    }
     await expect(jump).toBeHidden();
     await page.reload();
     await expect(latest).toBeInViewport({ timeout: 60_000 });
@@ -810,7 +883,7 @@ test('a reload keeps the room’s badge while the client starts (WebKit)', async
   await inWebKit((page) => badgeThroughReload(page, 'webkit'));
 });
 
-test.describe('a main-only room with an unloaded read marker', () => {
+test.describe('a room with an unloaded read marker', () => {
   test('Jump to Unread loads the marker and another client can clear the badge (Chromium)', async ({
     page,
   }) => {
@@ -822,10 +895,19 @@ test.describe('a main-only room with an unloaded read marker', () => {
   });
 
   test('Jump to Unread uses the marker another client advanced (Chromium)', async ({ page }) => {
-    await readAcrossClients(page, 'chromium', true);
+    await readAcrossClients(page, 'chromium', 'partial');
   });
 
   test('Jump to Unread uses the marker another client advanced (WebKit)', async () => {
-    await inWebKit((page) => readAcrossClients(page, 'webkit', true));
+    await inWebKit((page) => readAcrossClients(page, 'webkit', 'partial'));
   });
+
+  for (const { mode, title } of [
+    { mode: 'visible', title: 'a visible old divider does not hide Jump to Unread' },
+    { mode: 'thread-only', title: 'Jump to Unread keeps the divider when only threads are unread' },
+  ] as const) {
+    test(`${title} (Chromium)`, async ({ page }) => readAcrossClients(page, 'chromium', mode));
+    test(`${title} (WebKit)`, async () =>
+      inWebKit((page) => readAcrossClients(page, 'webkit', mode)));
+  }
 });

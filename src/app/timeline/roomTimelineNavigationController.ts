@@ -11,7 +11,6 @@ import type { NavigateRoomThreadOptions } from '../navigation/threadNavigation';
 import type { NavigateOptions } from 'react-router-dom';
 import {
   getInitialTimeline,
-  getRoomUnreadInfo,
   type RoomUnreadInfo,
   type Timeline,
 } from '../event-store/timeline/timelinePagination';
@@ -40,6 +39,7 @@ export type RoomTimelineNavigationControllerOptions = {
   setTimeline?: Dispatch<SetStateAction<Timeline>>;
   threadId?: string;
   setUnreadInfo?: Dispatch<SetStateAction<RoomUnreadInfo | undefined>>;
+  unreadDestination?: RoomUnreadInfo;
 };
 
 /** Jump to Latest, Jump to Unread, and reply-quote navigation for the room or thread timeline. */
@@ -66,12 +66,12 @@ export const useRoomTimelineNavigationController = (o: RoomTimelineNavigationCon
   /** Keep the reading divider in place until the reader asks for the current unread position. */
   const handleJumpToUnread = useCallback((): void => {
     const cur = optsRef.current;
-    if (cur.threadId) return;
-    const marker = getRoomUnreadInfo(cur.room);
+    const { unreadDestination: marker } = cur;
+    if (cur.threadId || !marker) return;
     cur.setUnreadInfo?.((previous) =>
-      previous?.readUptoEventId === marker?.readUptoEventId ? previous : marker
+      previous?.readUptoEventId === marker.readUptoEventId ? previous : marker
     );
-    if (marker) void cur.handleOpenEvent(marker.readUptoEventId, false);
+    void cur.handleOpenEvent(marker.readUptoEventId, false);
   }, [optsRef]);
 
   /** Click on a reply quote: open the quoted event (`data-event-id` on the clicked element). */

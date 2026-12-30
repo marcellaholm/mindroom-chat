@@ -66,10 +66,9 @@ import {
   useCommitRoomWindow,
 } from './roomTimelinePaginationWindow';
 import {
-  offersJumpToUnread,
   UnreadActions,
   useMarkRoomAsRead,
-  useRoomTimelineUnread,
+  useRoomTimelineUnreadDestination,
   useShownInScrollArea,
 } from './roomTimelineUnread';
 import { loadedRangeOfRows, rowIndexOfLoaded, type RenderedRoomRows } from './membershipFolds';
@@ -86,7 +85,7 @@ import { useBodySanitizeOptions } from '../messages/content/useBodySanitizeOptio
 import { isTimelineRowHidden, pasteFileOwnsRow, roomTimelineRowSizing } from './roomTimelineRows';
 import { resolveTimelineLayoutMetrics } from './timelineRowEstimate';
 import { useTimelineRowMeasurementResets } from './timelineRowMeasurements';
-import { getRoomUnreadInfo, type TimelineRange } from '../event-store/timeline/timelinePagination';
+import type { TimelineRange } from '../event-store/timeline/timelinePagination';
 import { listTopSentinelStyle, TopActions } from './RoomTimelineOverlays';
 import {
   TimelineViewport,
@@ -159,7 +158,7 @@ export function RoomRowsTimeline({
     (event: MatrixEvent) => isHiddenByThreadIgnoreId(event.getId() ?? ''),
     [isHiddenByThreadIgnoreId]
   );
-  const roomUnread = useRoomTimelineUnread(
+  const unreadDestination = useRoomTimelineUnreadDestination(
     mx,
     room,
     state.unreadInfo,
@@ -921,6 +920,7 @@ export function RoomRowsTimeline({
     eventId,
     setTimeline: state.setTimeline,
     setUnreadInfo: state.setUnreadInfo,
+    unreadDestination,
     atBottom: state.atBottom,
     atBottomRef: state.atBottomRef,
     atLiveEndRef,
@@ -1047,9 +1047,8 @@ export function RoomRowsTimeline({
 
   const showJumpToUnread =
     !latestAtTop &&
-    offersJumpToUnread({ unreadInfo: state.unreadInfo, roomUnread, unreadMarkerShown }) &&
-    // The divider is a reading aid, but a detached marker must not offer a jump after a remote clear.
-    (roomUnread || !!getRoomUnreadInfo(room));
+    unreadDestination &&
+    (!unreadMarkerShown || state.unreadInfo?.readUptoEventId !== unreadDestination.readUptoEventId);
   const roomIntro =
     showRoomIntro &&
     (compactCards ? <CompactRoomWithoutThreads room={room} /> : <RoomIntro room={room} />);

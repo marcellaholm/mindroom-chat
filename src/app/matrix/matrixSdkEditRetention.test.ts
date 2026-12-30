@@ -22,7 +22,7 @@ import {
   isReplyUnread,
 } from '../event-store/threads/roomThreadList';
 import { getRoomUnreadInfo } from '../event-store/timeline/timelinePagination';
-import { offersJumpToUnread } from '../timeline/roomTimelineUnread';
+import { getRoomTimelineUnreadDestination } from '../timeline/roomTimelineUnread';
 import { getEditedEvent, getLatestMessageContent, getReleasableEdits } from './room';
 
 // Upstream, a room's relations keep every edit of a message for as long as the room lives. An
@@ -306,14 +306,7 @@ describe('the edits a room keeps of a message', () => {
     const unreadInfo = getRoomUnreadInfo(room);
     expect(unreadInfo).toMatchObject({ readUptoEventId: '$edit-1', inLiveTimeline: true });
     // So the room offers no jump to an unread message it does not have.
-    expect(
-      offersJumpToUnread({
-        threadId: undefined,
-        unreadInfo,
-        roomUnread: false,
-        unreadMarkerShown: false,
-      })
-    ).toBe(false);
+    expect(getRoomTimelineUnreadDestination(room, unreadInfo, false)).toBeUndefined();
   });
 
   describe('of a stream, the edits that finish it', () => {

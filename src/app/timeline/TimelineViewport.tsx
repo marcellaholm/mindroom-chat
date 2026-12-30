@@ -496,6 +496,7 @@ export const useTimelineNavReceipts = (
     eventId?: string;
     setTimeline?: Dispatch<SetStateAction<Timeline>>;
     setUnreadInfo?: Dispatch<SetStateAction<RoomUnreadInfo | undefined>>;
+    unreadDestination?: RoomUnreadInfo;
   }
 ) => {
   const {
@@ -513,6 +514,7 @@ export const useTimelineNavReceipts = (
     setTimeline: opts.setTimeline,
     threadId: opts.threadId,
     setUnreadInfo: opts.setUnreadInfo,
+    unreadDestination: opts.unreadDestination,
   });
   const { widthReflowRef, bottomFollow } = scroll;
   const { clearHoldOffset, clearReaderChoice } = opts;

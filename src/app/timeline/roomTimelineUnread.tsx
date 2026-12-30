@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useState,
   useSyncExternalStore,
   type Dispatch,
@@ -36,40 +37,67 @@ export const useRoomUnreadInfo = (
     skip ? undefined : getRoomUnreadInfo(room, true)
   );
 
-/** The badge can be clear while the view still renders unread replies from ignored threads. */
-export const useRoomTimelineUnread = (
+/** A detached marker may still have unread history with a zero badge. */
+export const getRoomTimelineUnreadDestination = (
+  room: Room,
+  unreadInfo: RoomUnread,
+  roomUnread: boolean
+): RoomUnread => {
+  if (!unreadInfo || (!roomUnread && unreadInfo.inLiveTimeline)) return undefined;
+  // If the main timeline caught up but threads are unread, keep the existing divider as the target.
+  return getRoomUnreadInfo(room) ?? (roomUnread ? unreadInfo : undefined);
+};
+
+/** The current Jump to Unread target, independent of the divider kept in the reader's view. */
+export const useRoomTimelineUnreadDestination = (
   mx: MatrixClient,
   room: Room,
   unreadInfo: RoomUnread,
   showsIgnoredThreads: boolean
-): boolean => {
+): RoomUnread => {
   const badgeUnread = !!useRoomUnread(room.roomId, roomToUnreadAtom);
   const ignoredThreads = useRoomIgnoredThreads(room.roomId);
-  // A marker outside the live timeline does not need a count check to offer Jump to Unread.
+  // The badge can be clear while the view still renders unread replies from ignored threads.
   const checkRaw =
     !badgeUnread &&
     !!unreadInfo?.inLiveTimeline &&
     showsIgnoredThreads &&
     Object.keys(ignoredThreads).length > 0 &&
     typeof room.getLiveTimeline === 'function';
+  const hasDivider = !!unreadInfo;
   const subscribe = useCallback(
     (refresh: () => void) => {
-      if (!checkRaw) return () => undefined;
+      if (!hasDivider) return () => undefined;
       room.on?.(RoomEvent.Receipt, refresh);
-      room.on?.(RoomEvent.UnreadNotifications, refresh);
-      room.on?.(RoomEvent.Timeline, refresh);
+      if (checkRaw) {
+        room.on?.(RoomEvent.UnreadNotifications, refresh);
+        room.on?.(RoomEvent.Timeline, refresh);
+      }
       return () => {
         room.removeListener?.(RoomEvent.Receipt, refresh);
-        room.removeListener?.(RoomEvent.UnreadNotifications, refresh);
-        room.removeListener?.(RoomEvent.Timeline, refresh);
+        if (checkRaw) {
+          room.removeListener?.(RoomEvent.UnreadNotifications, refresh);
+          room.removeListener?.(RoomEvent.Timeline, refresh);
+        }
       };
     },
-    [checkRaw, room]
+    [checkRaw, hasDivider, room]
   );
-  const getSnapshot = useCallback(
-    () => badgeUnread || (checkRaw && getRoomUnreadAction(mx, room).type === 'PUT'),
-    [badgeUnread, checkRaw, mx, room]
-  );
+  const getSnapshot = useMemo(() => {
+    let destination: RoomUnread;
+    return () => {
+      const roomUnread = badgeUnread || (checkRaw && getRoomUnreadAction(mx, room).type === 'PUT');
+      const next = getRoomTimelineUnreadDestination(room, unreadInfo, roomUnread);
+      if (
+        destination?.readUptoEventId !== next?.readUptoEventId ||
+        destination?.inLiveTimeline !== next?.inLiveTimeline ||
+        destination?.scrollTo !== next?.scrollTo
+      ) {
+        destination = next;
+      }
+      return destination;
+    };
+  }, [badgeUnread, checkRaw, mx, room, unreadInfo]);
   return useSyncExternalStore(subscribe, getSnapshot);
 };
 
@@ -93,27 +121,6 @@ export const useShownInScrollArea = (element: Element | null, area: Element | nu
   }, [element, area]);
   return shown;
 };
-
-/**
- * Jump to Unread is offered in the room (not a thread) while it has a marker, the marker is older
- * than the live rows or the room still counts as unread, and the "New messages" line it jumps to
- * is out of view.
- */
-export const offersJumpToUnread = ({
-  threadId,
-  unreadInfo,
-  roomUnread,
-  unreadMarkerShown,
-}: {
-  threadId?: string;
-  unreadInfo: RoomUnread;
-  roomUnread: boolean;
-  unreadMarkerShown: boolean;
-}): boolean =>
-  !threadId &&
-  !!unreadInfo?.readUptoEventId &&
-  (!unreadInfo.inLiveTimeline || roomUnread) &&
-  !unreadMarkerShown;
 
 /**
  * Mark as Read sends the receipt; in the room nothing is unread afterwards, so the line and the

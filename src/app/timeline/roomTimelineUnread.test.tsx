@@ -6,7 +6,7 @@ import type { ReactNode } from 'react';
 import { expect, it } from 'vitest';
 import { roomToUnreadAtom } from '../matrix/state/roomToUnread';
 import { ignoredThreadsAccountAtom } from '../preferences/roamingIgnoredThreads';
-import { offersJumpToUnread, useRoomTimelineUnread } from './roomTimelineUnread';
+import { useRoomTimelineUnreadDestination } from './roomTimelineUnread';
 
 it('offers Jump to Unread and Mark as Read in Classic until the ignored thread is read', () => {
   const userId = '@reader:example.org';
@@ -25,18 +25,15 @@ it('offers Jump to Unread and Mark as Read in Classic until the ignored thread i
   );
   const unreadInfo = { readUptoEventId: '$read', inLiveTimeline: true, scrollTo: false };
   const { result, rerender } = renderHook(
-    ({ classic }) => {
-      const roomUnread = useRoomTimelineUnread(mx, room, unreadInfo, classic);
-      return offersJumpToUnread({ unreadInfo, roomUnread, unreadMarkerShown: false });
-    },
+    ({ classic }) => useRoomTimelineUnreadDestination(mx, room, unreadInfo, classic),
     { wrapper, initialProps: { classic: false } }
   );
 
-  expect(result.current).toBe(false);
+  expect(result.current).toBeUndefined();
   rerender({ classic: true });
-  expect(result.current).toBe(true);
+  expect(result.current).toBe(unreadInfo);
 
   act(() => room.setThreadUnreadNotificationCount(rootId, NotificationCountType.Total, 0));
-  expect(result.current).toBe(false);
+  expect(result.current).toBeUndefined();
   expect(store.get(roomToUnreadAtom).has(room.roomId)).toBe(false);
 });
