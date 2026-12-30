@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { getHomeserver, getPrimaryCredentials, getSecondaryCredentials } from '../env';
 import { expectLoggedInShellStable, loginWithPassword } from '../helpers/auth';
+import { threadCardControls } from '../helpers/threadCardMenu';
 import {
   createDefaultThreadFilterState,
   createPrivateRoom,
@@ -73,7 +74,9 @@ test.describe('pinned announcement threads', () => {
     for (const id of [first, second]) {
       await expect(card(id)).toBeVisible();
       await card(id).hover();
-      await card(id).locator('..').getByRole('button', { name: 'Pin thread', exact: true }).click();
+      await threadCardControls(card(id))
+        .getByRole('button', { name: 'Pin thread', exact: true })
+        .click();
       await expect(
         page.locator('[data-pinned-threads="true"]').locator(`[data-thread-root-id="${id}"]`)
       ).toBeVisible();

@@ -148,7 +148,7 @@ test('personal ignores support hover Undo, reload, room filters, and All threads
 
   await test.step('Undo a hover ignore, then save a menu ignore and reload', async () => {
     await gardenCard.hover();
-    const ignore = gardenCard.locator('..').locator('[data-compact-thread-ignore="true"]');
+    const ignore = threadCardControls(gardenCard).locator('[data-compact-thread-ignore="true"]');
     await expect(ignore).toHaveAccessibleName('Not for me');
     await ignore.click();
     await expect(gardenCard).toHaveCount(0);
