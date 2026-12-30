@@ -433,6 +433,45 @@ it.each(['press', 'menu'] as const)(
   }
 );
 
+it('shows a newly unread grouped question in Open while the parent menu holds order', async () => {
+  seedSideQuestion();
+  const ids = ['$a', sideQuestion, '$job'];
+  const draw = (unread: boolean) => {
+    const records = recordsFor(ids);
+    records.get(sideQuestion)!.status.isUnread = unread;
+    state.sections = unread
+      ? [
+          { id: 'needsYou', rootIds: [sideQuestion, '$a'] },
+          { id: 'working', rootIds: ['$job'] },
+        ]
+      : [
+          { id: 'needsYou', rootIds: ['$a'] },
+          { id: 'quiet', rootIds: [sideQuestion, '$job'] },
+        ];
+    return view(ids, true, room, undefined, false, false, records);
+  };
+  const { container, rerender } = render(draw(false));
+  const card = (id: string) => container.querySelector(`[data-thread-root-id="${id}"]`);
+  const chip = () => screen.queryByRole('button', { name: 'threadFork.sideQuestionCount' });
+  expect(header('quiet').getAttribute('aria-expanded')).toBe('false');
+  expect(chip()).not.toBeNull();
+  expect(card(sideQuestion)).toBeNull();
+  fireEvent.contextMenu(card('$a')!);
+  const dismiss = await screen.findByRole('button', { name: 'Close menu' });
+
+  rerender(draw(true));
+
+  const list = container.querySelector('[data-compact-room-view] > div');
+  expect(list?.getAttribute('data-order-held')).toBe('true');
+  expect(dismiss.isConnected).toBe(true);
+  expect(chip()).toBeNull();
+  expect(rows().slice(0, 3)).toEqual(['#needsYou 2', sideQuestion, '$a']);
+  expect(container.querySelectorAll(`[data-thread-root-id="${sideQuestion}"]`)).toHaveLength(1);
+  expect(card('$job')).toBeNull();
+  fireEvent.click(dismiss);
+  expect(card('$job')).not.toBeNull();
+});
+
 describe('Compact order while scanning with the mouse', () => {
   const ids = ['$a', '$b', '$c'];
   const mouse = { pointerType: 'mouse', pointerId: 1, isPrimary: true };

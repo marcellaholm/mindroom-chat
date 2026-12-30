@@ -1788,6 +1788,7 @@ function RoomContent() {
                     eventId={eventId}
                     threadId={routedThreadId}
                     forkAt={sameRoomForkAt}
+                    forkKind={forkKind}
                     mainThreadDraftRef={mainThreadDraftRef}
                     mainThreadFocusRef={focusMainThread}
                     crossRoomFork={crossRoomFork}

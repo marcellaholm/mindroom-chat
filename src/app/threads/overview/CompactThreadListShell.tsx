@@ -207,7 +207,6 @@ type ShownOrder = {
   sections?: readonly CompactThreadSection[];
   needsYouActivityTs?: ReadonlyMap<string, number>;
   rows: readonly string[];
-  visibleRows: readonly string[];
   provisional: boolean;
   tiers?: ReturnType<typeof compactListTiers>;
 };
@@ -437,7 +436,7 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
     shownRows,
     props.getRecord,
     pins,
-    hardHeld ? held?.visibleRows : undefined
+    hardHeld ? held?.rows : undefined
   );
   const [visibleRows, layoutSections, layoutTiers, countSections] = useMemo(() => {
     if (!groups.size) return [shownRows, heldSections, tiers, sections] as const;
@@ -456,26 +455,25 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
       filter(sections),
     ] as const;
   }, [groups, heldSections, keep, sections, shownRows, tiers]);
+  // Only cards in the layout hold an order slot; grouped questions can rejoin their live section.
   useLayoutEffect(() => {
     shownRef.current = {
       scopeKey,
       filterScopeKey,
-      sections: heldSections,
+      sections: layoutSections,
       needsYouActivityTs: columnNeedsYouActivityTs,
-      rows: shownRows,
-      visibleRows,
-      provisional: deferArrivals || (restorePending && shownRows.length > 0),
-      tiers,
+      rows: visibleRows,
+      provisional: deferArrivals || (restorePending && visibleRows.length > 0),
+      tiers: layoutTiers,
     };
   }, [
     columnNeedsYouActivityTs,
     deferArrivals,
     filterScopeKey,
-    heldSections,
+    layoutSections,
+    layoutTiers,
     restorePending,
     scopeKey,
-    shownRows,
-    tiers,
     visibleRows,
   ]);
   const flatGroups = useCallback(

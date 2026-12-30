@@ -67,6 +67,7 @@ import {
 import { ThreadContextBanner } from '../threads/ThreadContextBanner';
 import { CrossRoomForkDraftBanner } from '../threads/fork/CrossRoomForkDraftBanner';
 import { isConfirmedMatrixEventId } from '../event-store/threads/threadRouteUtils';
+import type { ThreadForkRef } from '../event-store/threads/threadFork';
 import { isEventId } from '../lib/matrixIds';
 import {
   canPlayLiveSlide,
@@ -117,6 +118,7 @@ export type RoomViewProps = Omit<
   mainThreadFocusRef?: RefObject<(() => void) | undefined>;
   /** The open thread is a fork draft from this message of it (`ThreadView`). */
   forkAt?: string;
+  forkKind?: ThreadForkRef['kind'];
   /** Validated cross-room fork draft to show in the thread column (`ThreadView`). */
   crossRoomFork?: { sourceRoom: Room; threadId: string; forkAt: string };
   /** Back action for an open cross-room fork draft. */
@@ -153,6 +155,7 @@ export function RoomView(props: RoomViewProps) {
     eventId,
     threadId,
     forkAt,
+    forkKind,
     crossRoomFork,
     mainThreadDraftRef,
     mainThreadFocusRef,
@@ -920,6 +923,7 @@ export function RoomView(props: RoomViewProps) {
                 forkAt={
                   crossRoomFork ? crossRoomFork.forkAt : peekingForwardOnly ? undefined : forkAt
                 }
+                forkKind={forkKind}
                 header={threadBanner}
                 onAskOnTheSide={onAskOnTheSide}
                 // The banner's title follows the summaries the thread's own events bring.

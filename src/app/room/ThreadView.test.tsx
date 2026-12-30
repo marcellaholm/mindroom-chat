@@ -804,6 +804,18 @@ describe('a fork draft', () => {
     focus.mockRestore();
   });
 
+  it('uses the fork kind from the route owner rather than the router location', () => {
+    const view = (forkKind?: 'side') => (
+      <MemoryRouter initialEntries={['/?forkKind=side']}>
+        <ThreadView room={room} threadId={THREAD} forkAt="$point" forkKind={forkKind} />
+      </MemoryRouter>
+    );
+    const { rerender } = render(view());
+    expect(state.composer?.forkFrom).toEqual({ threadId: THREAD, eventId: '$point' });
+    rerender(view('side'));
+    expect(state.composer?.forkFrom).toEqual({ threadId: THREAD, eventId: '$point', kind: 'side' });
+  });
+
   it('asks the timeline for no draft at a point the server has not confirmed', () => {
     render(<ThreadView room={room} threadId={THREAD} forkAt="~!room:example.org:m1.1" />);
 

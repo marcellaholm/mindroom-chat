@@ -21,7 +21,7 @@ import {
   isLocalEchoEventId,
   resolveCanonicalThreadRootId,
 } from '../event-store/threads/threadRouteUtils';
-import { threadForkDraftId } from '../event-store/threads/threadFork';
+import { threadForkDraftId, type ThreadForkRef } from '../event-store/threads/threadFork';
 import { isEventId } from '../lib/matrixIds';
 import { DIRECT_ROOM_TIMELINE_FILTER_STATE } from '../event-store/timeline/roomTimelineViewState';
 import { useMatrixClient } from '../matrix/hooks/useMatrixClient';
@@ -92,6 +92,7 @@ export function ThreadView({
   threadId,
   eventId,
   forkAt,
+  forkKind,
   header,
   autoFocus = false,
   hidden = false,
@@ -123,6 +124,7 @@ export function ThreadView({
   eventId?: string;
   /** A fork draft's fork point, a message of the thread (`?forkAt=`). */
   forkAt?: string;
+  forkKind?: ThreadForkRef['kind'];
   header?: ReactNode;
   autoFocus?: boolean;
   hidden?: boolean;
@@ -164,15 +166,13 @@ export function ThreadView({
   const isCrossRoomDraft = Boolean(sourceRoom && sourceRoom.roomId !== room.roomId);
   // A fork reads its parent only up to the point, but composes in the destination room.
   const location = useContext(UNSAFE_LocationContext)?.location;
-  const forkKind =
-    new URLSearchParams(location?.search).get('forkKind') === 'side' ? 'side' : undefined;
   const draftForkAt = isEventId(forkAt) ? forkAt : undefined;
   const forkFrom = useMemo(
     () =>
       draftForkAt
         ? {
             ...(isCrossRoomDraft ? { roomId: readRoom.roomId } : {}),
-            ...(forkKind && { kind: 'side' as const }),
+            ...(forkKind && { kind: forkKind }),
             threadId,
             eventId: draftForkAt,
           }
