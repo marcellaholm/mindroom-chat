@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { loginWithPassword } from '../helpers/auth';
-import { threadCardControls } from '../helpers/threadCardMenu';
 import { COMPACT_VIEW, expectCompactCardCount } from '../helpers/compactCards';
 import { createRoom } from '../helpers/createRoom';
 import {
@@ -83,10 +82,7 @@ const openRoom = async (page: Page) => {
 };
 
 const ignoreFromMenu = async (page: Page, card: Locator) => {
-  const options = threadCardControls(card).getByRole('button', {
-    name: 'Thread options',
-    exact: true,
-  });
+  const options = card.locator('..').getByRole('button', { name: 'Thread options', exact: true });
   await card.hover();
   await options.click();
   await page
@@ -148,7 +144,7 @@ test('personal ignores support hover Undo, reload, room filters, and All threads
 
   await test.step('Undo a hover ignore, then save a menu ignore and reload', async () => {
     await gardenCard.hover();
-    const ignore = threadCardControls(gardenCard).locator('[data-compact-thread-ignore="true"]');
+    const ignore = gardenCard.locator('..').locator('[data-compact-thread-ignore="true"]');
     await expect(ignore).toHaveAccessibleName('Not for me');
     await ignore.click();
     await expect(gardenCard).toHaveCount(0);

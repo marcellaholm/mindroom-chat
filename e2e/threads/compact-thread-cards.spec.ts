@@ -18,9 +18,7 @@ const cardGeometry = (page: Page) =>
       const title = titleRow!.firstElementChild!;
       const preview = previewRow!.firstElementChild!;
       const metadata = card.querySelector('[data-compact-card-metadata="true"]');
-      const menu = card
-        .closest('[data-compact-card-swipe="track"]')!
-        .querySelector('[aria-label="More options"]');
+      const menu = card.parentElement!.querySelector('[aria-label="More options"]');
       return {
         contentLeft,
         contentRight,
@@ -581,8 +579,7 @@ test("a phone card's last row shows each mark whole or not at all, clear of the 
       const row = metadata.getBoundingClientRect();
       const count = card.querySelector('[data-compact-card-reply-count]')!.getBoundingClientRect();
       const menu = card
-        .closest('[data-compact-card-swipe="track"]')!
-        .querySelector('[aria-label="More options"]')!
+        .parentElement!.querySelector('[aria-label="More options"]')!
         .getBoundingClientRect();
       const marks = Array.from(
         metadata.querySelectorAll('.thread-tag-pill, [data-fixture-plugin-chips]')
@@ -948,8 +945,7 @@ for (const theme of ALL_THEME_NAMES) {
           .querySelector('[data-compact-card-reply-count]')!
           .getBoundingClientRect().right,
         menuLeft: card
-          .closest('[data-compact-card-swipe="track"]')!
-          .querySelector('[aria-label="More options"]')!
+          .parentElement!.querySelector('[aria-label="More options"]')!
           .getBoundingClientRect().left,
       }));
       expect(indicatorRight).toBeLessThan(menuLeft);

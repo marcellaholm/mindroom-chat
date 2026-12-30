@@ -1,7 +1,6 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { getHomeserver, getPrimaryCredentials, hasPrimaryCredentials } from '../env';
 import { loginWithPassword } from '../helpers/auth';
-import { threadCardControls } from '../helpers/threadCardMenu';
 import { localDateTimeOnPage } from '../helpers/localDateTime';
 import { openThreadsCategory } from '../helpers/threadsCategory';
 import {
@@ -262,9 +261,7 @@ test.describe('thread snooze', () => {
       await page.goto(`/home/${encodeURIComponent(roomId)}`);
       const card = cardOf(page, snoozedRoot);
       await expect(card).toBeVisible({ timeout: 120_000 });
-      await threadCardControls(card)
-        .getByRole('button', { name: 'Thread options', exact: true })
-        .tap();
+      await card.locator('..').getByRole('button', { name: 'Thread options', exact: true }).tap();
       const options = page.getByRole('menu', { name: 'Thread options' });
       const tools = options.getByRole('menuitemcheckbox', { name: 'Show Tool Calls' });
       await tools.scrollIntoViewIfNeeded();

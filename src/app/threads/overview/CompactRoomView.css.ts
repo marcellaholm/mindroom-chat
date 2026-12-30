@@ -281,8 +281,6 @@ export const cardTint = keyframes({ from: { opacity: 0.16 }, to: { opacity: 0 } 
 export const previewIn = keyframes({ from: { opacity: 0, translate: '0px 4px' } });
 const changedCard = '&[data-compact-card-changed="true"]::after';
 
-export const BareCard = style({ display: 'contents' });
-
 export const Card = style([
   DefaultReset,
   {
@@ -757,9 +755,8 @@ globalStyle(`${plainAlert} :is(${MessagePreview}, ${Chips}, ${Stats})`, { displa
 
 // Unlike a normal card's overlay, the controls size their column beside the only line of text.
 // The full-size button uses those same columns and remains the card's surface and click target.
-const alertCard = `> ${BareCard} > ${AlertCard}`;
-const alertTrack = `[data-compact-card-swipe="track"]:has(${alertCard}):has(> ${CardAction}):not(:has(${alertCard} ${alertBadge}))`;
-const alertWithActions = `${alertTrack} ${alertCard}`;
+const alertTrack = `[data-compact-card-swipe="track"]:has(> ${AlertCard}):has(> ${CardAction}):not(:has(> ${AlertCard} ${alertBadge}))`;
+const alertWithActions = `${alertTrack} > ${AlertCard}`;
 globalStyle(alertTrack, {
   containerType: 'inline-size',
   display: 'grid',

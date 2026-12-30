@@ -1,7 +1,6 @@
 import { expect, test, type Locator } from '@playwright/test';
 import { getHomeserver, getPrimaryCredentials } from '../env';
 import { expectLoggedInShellStable, loginWithPassword } from '../helpers/auth';
-import { threadCardControls } from '../helpers/threadCardMenu';
 import {
   attachBrowserDiagnostics,
   expectNoUnexpectedBrowserDiagnostics,
@@ -123,7 +122,7 @@ for (const touch of [false, true]) {
       const compact = page.locator('[data-compact-room-view]');
       const cardControls = (id: string) => {
         const card = compact.locator(`[data-thread-root-id="${id}"]`);
-        const shell = threadCardControls(card);
+        const shell = card.locator('xpath=..');
         return {
           card,
           shell,

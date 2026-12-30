@@ -390,50 +390,7 @@ it('gives a read side question its own card again when its snooze ends', () => {
   expect(screen.queryByRole('button', { name: 'threadFork.sideQuestionCount' })).toBeNull();
 });
 
-it.each(['press', 'menu'] as const)(
-  'keeps the current side question card until %s ends without blocking an active question',
-  async (hold) => {
-    seedSideQuestion();
-    const ids = ['$a', sideQuestion];
-    const draw = (isStreaming: boolean) => {
-      const records = recordsFor(ids);
-      records.get(sideQuestion)!.status.isStreaming = isStreaming;
-      return view(ids, false, room, undefined, false, false, records);
-    };
-    const { container, rerender } = render(draw(hold === 'menu'));
-    const list = () => container.querySelector('[data-compact-room-view] > div')!;
-    const card = (id: string) =>
-      container.querySelector<HTMLElement>(`[data-thread-root-id="${id}"]`);
-    const chip = () => screen.queryByRole('button', { name: 'threadFork.sideQuestionCount' });
-    let release: () => void;
-    if (hold === 'press') {
-      expect(card(sideQuestion)).toBeNull();
-      expect(chip()).not.toBeNull();
-      fireEvent.pointerDown(card('$a')!, { isPrimary: true });
-      rerender(draw(true));
-      release = () => {
-        fireEvent.pointerUp(list());
-        fireEvent.click(list());
-      };
-    } else {
-      fireEvent.contextMenu(card(sideQuestion)!);
-      const dismiss = await screen.findByRole('button', { name: 'Close menu' });
-      release = () => fireEvent.click(dismiss);
-    }
-    expect(list().getAttribute('data-order-held')).toBe('true');
-    const visible = card(sideQuestion);
-    expect(visible).not.toBeNull();
-    expect(chip()).toBeNull();
-    rerender(draw(false));
-    expect(card(sideQuestion)).toBe(visible);
-    expect(chip()).toBeNull();
-    release();
-    expect(card(sideQuestion)).toBeNull();
-    expect(chip()).not.toBeNull();
-  }
-);
-
-it('keeps a pressed pinned parent clickable when its last side question becomes unread', () => {
+it('keeps a grouped child in the chip through the pressed parent click', () => {
   seedSideQuestion();
   state.pinned = ['$a'];
   const ids = ['$a', sideQuestion];
@@ -452,28 +409,88 @@ it('keeps a pressed pinned parent clickable when its last side question becomes 
     );
   };
   const { container, rerender } = render(draw(false));
-  const card = (id: string) =>
-    container.querySelector<HTMLButtonElement>(`[data-thread-root-id="${id}"]`);
+  const card = (id: string) => container.querySelector(`[data-thread-root-id="${id}"]`);
   const chip = () => screen.queryByRole('button', { name: 'threadFork.sideQuestionCount' });
   const parent = card('$a')!;
+  const mouse = { pointerType: 'mouse', pointerId: 1, isPrimary: true };
   expect(chip()).not.toBeNull();
-  expect(card(sideQuestion)).toBeNull();
-  act(() => parent.focus());
-  fireEvent.pointerDown(parent, { isPrimary: true });
-
+  fireEvent.pointerDown(parent, mouse);
   rerender(draw(true));
-
+  fireEvent.pointerUp(parent, mouse);
+  expect(card(sideQuestion)).toBeNull();
+  expect(chip()).not.toBeNull();
+  expect(card('$a')).toBe(parent);
+  fireEvent.click(parent);
+  expect(onThreadClick).toHaveBeenCalledExactlyOnceWith('$a', expect.anything(), expect.anything());
   expect(card(sideQuestion)).not.toBeNull();
   expect(chip()).toBeNull();
-  expect(card('$a')).toBe(parent);
-  expect(document.activeElement).toBe(parent);
-  fireEvent.pointerUp(parent, { isPrimary: true });
-  fireEvent.click(parent);
-  expect(onThreadClick).toHaveBeenCalledOnce();
-  expect(onThreadClick).toHaveBeenCalledWith('$a', expect.anything(), expect.anything());
+  expect(container.querySelector('[data-order-held="true"]')).not.toBeNull();
 });
 
-it('shows a newly unread grouped question in Open while the parent menu holds order', async () => {
+it('keeps an empty grouping through a press and regroups after cancel', () => {
+  seedSideQuestion();
+  const ids = ['$a', sideQuestion];
+  const draw = (isUnread: boolean) => {
+    const records = recordsFor(ids);
+    records.get(sideQuestion)!.status.isUnread = isUnread;
+    return view(ids, false, room, undefined, false, false, records);
+  };
+  const { container, rerender } = render(draw(true));
+  const card = (id: string) => container.querySelector(`[data-thread-root-id="${id}"]`);
+  const chip = () => screen.queryByRole('button', { name: 'threadFork.sideQuestionCount' });
+  const pointer = { pointerType: 'touch', pointerId: 1, isPrimary: true };
+  const child = card(sideQuestion)!;
+  fireEvent.pointerDown(child, pointer);
+  rerender(draw(false));
+  expect(card(sideQuestion)).toBe(child);
+  expect(chip()).toBeNull();
+  fireEvent.pointerCancel(child, pointer);
+  expect(card(sideQuestion)).toBeNull();
+  expect(chip()).not.toBeNull();
+});
+
+it('does not keep or resurrect an excluded side question in the pressed chip', () => {
+  seedSideQuestion();
+  const ids = ['$a', sideQuestion];
+  const records = recordsFor(ids);
+  const draw = (shown: string[]) => view(shown, false, room, undefined, false, false, records);
+  const { rerender } = render(draw(ids));
+  const chip = () => screen.queryByRole('button', { name: 'threadFork.sideQuestionCount' });
+  fireEvent.pointerDown(chip()!, { isPrimary: true });
+  // The record can still be in the index when the card leaves the current results.
+  rerender(draw(['$a']));
+  expect(chip()).toBeNull();
+  rerender(draw(ids));
+  expect(chip()).toBeNull();
+  fireEvent.pointerCancel(window);
+  expect(chip()).not.toBeNull();
+});
+
+it('keeps keyboard focus on the parent title as its side question regroups', () => {
+  seedSideQuestion();
+  const ids = ['$a', sideQuestion, '$job'];
+  state.sections = [
+    { id: 'needsYou', rootIds: ['$a'] },
+    { id: 'quiet', rootIds: [sideQuestion, '$job'] },
+  ];
+  const draw = (isUnread: boolean) => {
+    const records = recordsFor(ids);
+    records.get(sideQuestion)!.status.isUnread = isUnread;
+    return view(ids, true, room, undefined, false, false, records);
+  };
+  const { container, rerender } = render(draw(true));
+  const title = () => container.querySelector<HTMLButtonElement>('[data-thread-root-id="$a"]')!;
+  const originalTitle = title();
+  act(() => {
+    focusCompactCard(originalTitle);
+  });
+  rerender(draw(false));
+  expect(screen.getByRole('button', { name: 'threadFork.sideQuestionCount' })).toBeTruthy();
+  expect(originalTitle.isConnected).toBe(false);
+  expect(document.activeElement).toBe(title());
+});
+
+it('promotes into Open on pointer cancel even while the parent menu holds order', async () => {
   seedSideQuestion();
   const ids = ['$a', sideQuestion, '$job'];
   const draw = (unread: boolean) => {
@@ -499,7 +516,13 @@ it('shows a newly unread grouped question in Open while the parent menu holds or
   fireEvent.contextMenu(card('$a')!);
   const dismiss = await screen.findByRole('button', { name: 'Close menu' });
 
+  const pointer = { pointerType: 'touch', pointerId: 1, isPrimary: true };
+  fireEvent.pointerDown(card('$a')!, pointer);
   rerender(draw(true));
+  expect(chip()).not.toBeNull();
+  expect(rows().slice(0, 2)).toEqual(['#needsYou 1', '$a']);
+  expect(card(sideQuestion)).toBeNull();
+  fireEvent.pointerCancel(card('$a')!, pointer);
 
   const list = container.querySelector('[data-compact-room-view] > div');
   expect(list?.getAttribute('data-order-held')).toBe('true');

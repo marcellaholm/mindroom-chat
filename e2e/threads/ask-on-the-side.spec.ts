@@ -987,6 +987,82 @@ test.describe('on a touch phone', () => {
   });
 });
 
+for (const pinned of [false, true]) {
+  test(`stationary Compact press survives side question promotion (${pinned ? 'pinned menu' : 'title'})`, async ({
+    page,
+  }) => {
+    test.setTimeout(100_000);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const { rootId, replyId, owner, roomId, agentMessage } = await setup(page);
+    const fork = await sendRoomMessage(homeserver, owner.accessToken, roomId, {
+      msgtype: 'm.text',
+      body: question,
+      'io.mindroom.fork': { thread_id: rootId, event_id: replyId, kind: 'side' },
+    });
+    const first = await agentMessage(replyTo(fork, 'Use the fern.'));
+    await postReadReceipt(homeserver, owner.accessToken, roomId, first, fork);
+    await postReadReceipt(homeserver, owner.accessToken, roomId, fork);
+    await agentMessage(replyTo(rootId, 'Water the orchids.'));
+    if (pinned)
+      await sendStateEvent(homeserver, owner.accessToken, roomId, 'm.room.pinned_events', '', {
+        pinned: [rootId],
+      });
+    await page.goto(`/home/${encodeURIComponent(roomId)}/`);
+    await setRoomCompact(page, true);
+    const view = page.locator('[data-compact-room-view]');
+    const card = view.locator(`[data-thread-root-id="${rootId}"]`);
+    const child = view.locator(`[data-thread-root-id="${fork}"]`);
+    const chip = view.getByRole('button', { name: '1 side question', exact: true });
+    await expect(chip).toBeVisible();
+    await card.hover();
+    if (pinned) await expect(view.locator('[data-pinned-threads]').locator(card)).toBeVisible();
+    const target = pinned
+      ? view
+          .locator(`[data-scroll-anchor="${rootId}"]`)
+          .getByRole('button', { name: 'Thread options' })
+      : card.getByText('Plan the greenhouse layout', { exact: true });
+    const before = await bounds(target);
+    const point = { x: before.left + 12, y: before.top + before.height / 2 };
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    await expect(view.locator('[data-order-held]')).toHaveAttribute('data-order-held', 'true');
+    const hitsTarget = () =>
+      target.evaluate((el, { x, y }) => el.contains(document.elementFromPoint(x, y)), point);
+    expect(await hitsTarget()).toBe(true);
+
+    const answer = 'Put it beside the north window.';
+    const nextBatch = page.waitForResponse(async (response) => {
+      if (!response.url().includes('/sync?') || !response.ok()) return false;
+      const sync = await response.json();
+      return sync.rooms?.join?.[roomId]?.timeline?.events?.some(
+        (event: { content?: { body?: string } }) => event.content?.body === answer
+      );
+    });
+    await agentMessage(replyTo(fork, answer));
+    const batch = (await (await nextBatch).json()).next_batch as string;
+    // The SDK issues the next /sync only after applying the answer.
+    await expect
+      .poll(async () =>
+        (await page.requests()).some(
+          (request) =>
+            request.url().includes('/sync?') &&
+            new URL(request.url()).searchParams.get('since') === batch
+        )
+      )
+      .toBe(true);
+    expect.soft((await bounds(target)).top).toBeCloseTo(before.top, 0);
+    expect.soft(await hitsTarget()).toBe(true);
+    await expect.soft(chip).toBeVisible({ timeout: 1_000 });
+    await page.mouse.up();
+    if (pinned) {
+      await expect(page.getByRole('menu', { name: 'Thread options' })).toBeVisible();
+      await expect(child).toHaveAttribute('data-thread-unread', 'true');
+    } else {
+      await expect(page).toHaveURL((url) => url.searchParams.get('threadId') === rootId);
+    }
+  });
+}
+
 for (const phone of [false, true]) {
   test.describe(`side questions in Compact (${phone ? 'phone' : 'desktop'})`, () => {
     if (phone) test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });

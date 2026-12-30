@@ -98,9 +98,16 @@ function useCompactSideQuestions(
         continue;
       const event = getThreadRootCandidate(room, id);
       const ref = parseThreadForkRef(event?.getOriginalContent?.());
-      if (!event || ref?.kind !== 'side' || (ref.roomId && ref.roomId !== room.roomId)) continue;
+      if (
+        !event ||
+        event.isRedacted() ||
+        ref?.kind !== 'side' ||
+        (ref.roomId && ref.roomId !== room.roomId)
+      )
+        continue;
       const parent = displayed.has(ref.threadId) && getRecord(ref.threadId);
-      if (parent && !parent.status.isResolved && getThreadRootCandidate(room, ref.threadId)) {
+      const parentRoot = parent && getThreadRootCandidate(room, ref.threadId);
+      if (parent && !parent.status.isResolved && parentRoot && !parentRoot.isRedacted()) {
         forks.set(id, { parentId: ref.threadId, threadId: id, ts: event.getTs() });
       }
     }
@@ -123,7 +130,7 @@ function useCompactSideQuestions(
       return true;
     };
     ids.forEach(group);
-    return { groups, keep: (id: string) => !hidden.get(id) };
+    return groups;
   }, [candidates, ids, waiting]);
 }
 
@@ -207,6 +214,7 @@ type ShownOrder = {
   sections?: readonly CompactThreadSection[];
   needsYouActivityTs?: ReadonlyMap<string, number>;
   rows: readonly string[];
+  sideGroups: ReadonlyMap<string, ThreadFork[]>;
   provisional: boolean;
   tiers?: ReturnType<typeof compactListTiers>;
 };
@@ -228,6 +236,7 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
     resolveRoom,
     getActivityTs,
     getCardId,
+    getRecord,
   } = props;
   const internalHostRef = useRef<HTMLDivElement>(null);
   const resolvedHostRef = props.hostRef ?? internalHostRef;
@@ -430,16 +439,43 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
     ? t(props.emptyNeedsYouFiltered ? 'threadNav.emptyNeedsYouFiltered' : 'threadNav.emptyNeedsYou')
     : undefined;
   // Group after filters and folds, but don't turn a card the user could be pressing into a chip.
-  const { groups, keep } = useCompactSideQuestions(
+  const liveGroups = useCompactSideQuestions(
     room,
     heldSections,
     shownRows,
-    props.getRecord,
+    getRecord,
     pins,
     hardHeld ? held?.rows : undefined
   );
+  // A promotion can move the pressed button, even if its card stays in the same order.
+  const pressedGroups = !passive && pointerPressed ? held?.sideGroups : undefined;
+  const groups = useMemo(() => {
+    if (!pressedGroups || !room) return liveGroups;
+    if (!pressedGroups.size) return pressedGroups;
+    const displayed = new Set(shownRows);
+    const eligible = new Set(itemIds);
+    const present = (id: string) => {
+      const root = eligible.has(id) && getRecord(id) && getThreadRootCandidate(room, id);
+      return root && !root.isRedacted();
+    };
+    let retained: Map<string, ThreadFork[]> | undefined;
+    for (const [parent, forks] of pressedGroups) {
+      const children =
+        displayed.has(parent) && present(parent)
+          ? forks.filter(({ threadId }) => !pins.has(threadId) && present(threadId))
+          : [];
+      if (children.length === forks.length) continue;
+      retained ??= new Map(pressedGroups);
+      if (children.length) retained.set(parent, children);
+      else retained.delete(parent);
+    }
+    return retained ?? pressedGroups;
+  }, [getRecord, itemIds, liveGroups, pins, pressedGroups, room, shownRows]);
   const [visibleRows, layoutSections, layoutTiers, countSections] = useMemo(() => {
     if (!groups.size) return [shownRows, heldSections, tiers, sections] as const;
+    const hidden = new Set<string>();
+    for (const forks of groups.values()) for (const fork of forks) hidden.add(fork.threadId);
+    const keep = (id: string) => !hidden.has(id);
     // As in `buildCompactThreadSections`, only Open stays without a card.
     const emptied = ({ id, rootIds }: { id: string; rootIds: readonly string[] }) =>
       id !== 'needsYou' && rootIds.length > 0 && !rootIds.some(keep);
@@ -454,8 +490,8 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
       filter(tiers),
       filter(sections),
     ] as const;
-  }, [groups, heldSections, keep, sections, shownRows, tiers]);
-  // Only cards in the layout hold an order slot; grouped questions can rejoin their live section.
+  }, [groups, heldSections, sections, shownRows, tiers]);
+  // Only cards in the layout hold an order slot; on release, grouping is live again.
   useLayoutEffect(() => {
     shownRef.current = {
       scopeKey,
@@ -463,6 +499,7 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
       sections: layoutSections,
       needsYouActivityTs: columnNeedsYouActivityTs,
       rows: visibleRows,
+      sideGroups: groups,
       provisional: deferArrivals || (restorePending && visibleRows.length > 0),
       tiers: layoutTiers,
     };
@@ -470,6 +507,7 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
     columnNeedsYouActivityTs,
     deferArrivals,
     filterScopeKey,
+    groups,
     layoutSections,
     layoutTiers,
     restorePending,
@@ -593,7 +631,7 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
           emptyNeedsYouLabel={emptyNeedsYouLabel}
           bucketMotion={bucketMotion}
           shownRows={visibleRows}
-          pinnedIds={tiers?.find(({ id }) => id === 'pinned')?.rootIds ?? pinnedIds}
+          pinnedIds={layoutTiers?.find(({ id }) => id === 'pinned')?.rootIds ?? pinnedIds}
           filterBarShown={props.filterBarShown}
           menuProtectedId={menuKey}
           emptyContent={props.emptyContent}

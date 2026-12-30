@@ -452,12 +452,9 @@ function CompactThreadCardBase({
       </Box>
     </button>
   );
-  // Keep the open button in place when an independent control appears or disappears.
+  if (!attachment) return card;
   return (
-    <div
-      ref={attachment ? cardRef : undefined}
-      className={attachment ? cardClassName : css.BareCard}
-    >
+    <div ref={cardRef} className={cardClassName}>
       {card}
       {attachment}
     </div>

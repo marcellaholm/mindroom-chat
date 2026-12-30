@@ -13,9 +13,7 @@ import { MatrixClientProvider } from '../../matrix/hooks/useMatrixClient';
 import type { CompactThreadCardViewModel } from '../../event-store/threads/types';
 
 vi.mock('./CompactRoomView.css', () => ({
-  BareCard: 'BareCard',
   Card: 'Card',
-  CardButton: 'CardButton',
   AlertCard: 'AlertCard',
   cardTint: 'cardTint',
   previewIn: 'previewIn',
