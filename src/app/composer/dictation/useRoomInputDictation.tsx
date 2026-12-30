@@ -924,6 +924,7 @@ export const useRoomInputDictation = ({
   const shortcut = temporarilyUnavailable ? undefined : ('dictate' as const);
   let transcriptionLocation: string | undefined;
   if (
+    !detachedEntry &&
     provider &&
     !temporarilyUnavailable &&
     (!displaySession || matchesDictationTarget(displaySession.getTarget(), provider.target))

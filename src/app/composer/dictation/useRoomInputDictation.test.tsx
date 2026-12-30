@@ -1167,7 +1167,10 @@ describe('useRoomInputDictation', () => {
     const editor = makeSlateEditor();
     const store = createStore();
     const elapsedMs = 1_000;
-    const { session } = createMockSession({ initial: { phase: 'finishing', elapsedMs } });
+    const { session } = createMockSession({
+      initial: { phase: 'finishing', elapsedMs },
+      target: { key: NATIVE_IOS_DICTATION_ORIGIN, roomId: '!room:example.org' },
+    });
     const discard = vi.fn(async () => {
       store.set(detachedDictationSendsAtom, new Map());
     });
@@ -1189,6 +1192,8 @@ describe('useRoomInputDictation', () => {
     const mic = screen.getByLabelText<HTMLButtonElement>('composer.dictation.label');
     expect(screen.getByRole('status').textContent).toBe('composer.dictation.statusSending');
     expect(mic.disabled).toBe(true);
+    expect(mic.hasAttribute('aria-description')).toBe(false);
+    expect(serverMock.dictateTooltipProps?.hint).toBeUndefined();
     expect(getFeature().blocksSubmit).toBe(true);
     Transforms.insertText(editor, 'New sample draft', { at: { path: [0, 0], offset: 0 } });
     screen.getByTestId('editor-focus').focus();
@@ -1200,6 +1205,8 @@ describe('useRoomInputDictation', () => {
     expect(discard).toHaveBeenCalledOnce();
     expect(screen.queryByRole('status')).toBeNull();
     expect(mic.disabled).toBe(false);
+    expect(mic.getAttribute('aria-description')).toBe('composer.dictation.onServer');
+    expect(serverMock.dictateTooltipProps?.hint).toBe('composer.dictation.onServer');
     expect(getFeature().blocksSubmit).toBe(false);
     expect(readText(editor)).toBe('New sample draft');
   });

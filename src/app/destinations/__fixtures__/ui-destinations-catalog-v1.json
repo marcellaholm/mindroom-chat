@@ -8567,7 +8567,7 @@
       "question": "How do I choose which voice input buttons appear?"
     },
     {
-      "answer": "In a room or thread, use the microphone labeled “Record voice message”, or look for it under the composer’s plus menu (“More actions”). Allow microphone access if prompted, then use “Send message” to send the recording.",
+      "answer": "In a room or thread, use the microphone labeled “Record voice message”, or look for it under the composer’s plus menu (“More actions”). If you’ve hidden it, go to Settings → Chats → “Voice input buttons” and choose an option that shows voice messages. Allow microphone access if prompted, then use “Send message” to send the recording.",
       "group": "messages",
       "id": "voice-message",
       "keywords": [
@@ -8576,7 +8576,15 @@
         "clip",
         "spoken"
       ],
-      "links": [],
+      "links": [
+        {
+          "destination": "settings/chats",
+          "params": {
+            "setting": "voiceInputButtons"
+          },
+          "title": "Voice input buttons"
+        }
+      ],
       "question": "How do I record a voice message?"
     },
     {

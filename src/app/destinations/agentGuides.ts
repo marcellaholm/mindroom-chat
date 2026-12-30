@@ -87,6 +87,11 @@ export function agentGuides(t: Translate, keys: (id: ShortcutId) => string): Gui
   const threadMenu = `“${t('threadActions.more')}” (⋯ or ⋮)`;
   const hiddenThreads = `open “${t('home.recent.allThreads')}” in ${t('nav.home')}, or use Compact view in the room (with the filter icon in its header or ${roomMenu} if the filter bar is hidden). Then go to “${t('thread.filters.open')}” → “${t('threadFilter.visibility')}”`;
   const openConnections = `Open “${t('settings.general.connections.sectionTitle')}” from the sidebar or “${t('featureUi.homeNav.options')}” (⋮) in ${t('nav.home')}, or choose “${t('settings.general.connections.open')}” in ${t('settings.title')} → ${t('featureUi.settings.menu.pages.agentsServers')}`;
+  const voiceButtonsTitle = t('featureUi.settings.voiceInputButtons.title');
+  const voiceButtonsPath = `${t('settings.title')} → ${t('nav.chats')} → “${voiceButtonsTitle}”`;
+  const voiceButtonsLink = link('settings/chats', voiceButtonsTitle, {
+    setting: 'voiceInputButtons',
+  });
   const guide = (
     id: string,
     group: GuideGroupId,
@@ -498,18 +503,19 @@ export function agentGuides(t: Translate, keys: (id: ShortcutId) => string): Gui
       'voice-input-buttons',
       'messages',
       'How do I choose which voice input buttons appear?',
-      `Go to ${t('settings.title')} → ${t('nav.chats')} → “${t('featureUi.settings.voiceInputButtons.title')}”. Open the menu and choose which buttons to show. This changes the buttons shown for your account, not the shortcuts or where dictation is transcribed.`,
+      `Go to ${voiceButtonsPath}. Open the menu and choose which buttons to show. This changes the buttons shown for your account, not the shortcuts or where dictation is transcribed.`,
       ['microphone', 'dictation', 'record', 'hide voice buttons'],
-      link('settings/chats', t('featureUi.settings.voiceInputButtons.title'), {
-        setting: 'voiceInputButtons',
-      })
+      voiceButtonsLink
     ),
     guide(
       'voice-message',
       'messages',
       'How do I record a voice message?',
-      `In a room or thread, use the microphone labeled “${t('composer.recordVoice')}”, or look for it under the composer’s plus menu (“${t('composer.moreActions')}”). Allow microphone access if prompted, then use “${t('composer.sendMessage')}” to send the recording.`,
-      ['audio', 'mic', 'clip', 'spoken']
+      `In a room or thread, use the microphone labeled “${t('composer.recordVoice')}”, or look for it under the composer’s plus menu (“${t('composer.moreActions')}”). ` +
+        `If you’ve hidden it, go to ${voiceButtonsPath} and choose an option that shows voice messages. ` +
+        `Allow microphone access if prompted, then use “${t('composer.sendMessage')}” to send the recording.`,
+      ['audio', 'mic', 'clip', 'spoken'],
+      voiceButtonsLink
     ),
     guide(
       'voice-call',
