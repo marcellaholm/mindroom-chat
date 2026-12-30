@@ -12,6 +12,7 @@ import {
   joinRoom,
   matrixFetch,
   postReadReceipt,
+  seedRoomOverviewState,
   sendMessageEdit,
   sendRoomMessage,
   sendStateEvent,
@@ -450,15 +451,19 @@ const readAcrossClients = async (
     | 'history'
     | 'partial'
     | 'partial-refocus'
+    | 'classic-reply'
     | 'visible'
     | 'thread-only'
     | 'thread-after-edit' = 'history'
 ) => {
   // Keep some of the unread rows below the viewport when Jump shows the first one.
-  if (mode === 'partial') await page.setViewportSize({ ...VIEWPORT, height: 460 });
+  const classicReply = mode === 'classic-reply';
+  if (mode === 'partial' || classicReply) await page.setViewportSize({ ...VIEWPORT, height: 460 });
   const scenario = `${browserName}_${mode}`;
-  const partialAdvance = mode === 'partial' || mode === 'partial-refocus';
-  const threadCount = Number(mode === 'thread-only' || mode === 'thread-after-edit');
+  const partialAdvance = mode === 'partial' || mode === 'partial-refocus' || classicReply;
+  const threadCount = Number(
+    mode === 'thread-only' || mode === 'thread-after-edit' || classicReply
+  );
   const reader = await registerAndLogin(`${scenario}_reader`);
   const writer = await registerAndLogin(`${scenario}_writer`);
   const roomName = `Quay Watch ${browserName} ${RUN}`;
@@ -483,7 +488,10 @@ const readAcrossClients = async (
   }
   // The API session is separate from the device signed in by the browser below.
   await postReadReceipt(HOMESERVER, reader.accessToken, roomId, prior, 'main');
+  const replyTitle = 'Mooring inspection reply:';
+  let first = '';
   let second = '';
+  let replyId = '';
   let fourth = '';
   let newest = '';
   for (let index = 1; index <= 5; index += 1) {
@@ -503,10 +511,29 @@ const readAcrossClients = async (
       ].join('\n\n'),
       mode === 'partial' && index === 2
     );
-    if (index === 2) second = newest;
+    if (index === 1) first = newest;
+    if (index === 2) {
+      second = newest;
+      if (classicReply) {
+        // eslint-disable-next-line no-await-in-loop
+        replyId = await sendRoomMessage(HOMESERVER, writer.accessToken, roomId, {
+          ...answerIn(
+            first,
+            [
+              replyTitle,
+              ...Array.from(
+                { length: 32 },
+                (_, i) => `Tie-off point ${i + 1}: line checked and secure.`
+              ),
+            ].join('\n\n')
+          ),
+          'io.mindroom.thread_summary': true,
+        });
+      }
+    }
     if (index === 4) fourth = newest;
   }
-  if (threadCount) {
+  if (threadCount && !classicReply) {
     await sendRoomMessage(
       HOMESERVER,
       writer.accessToken,
@@ -535,6 +562,9 @@ const readAcrossClients = async (
       username: reader.username,
       password: PASSWORD,
     });
+    if (classicReply) {
+      await seedRoomOverviewState({ page, roomId, userId: reader.userId, viewMode: 'classic' });
+    }
     await parkPointer(page);
     await blurWindow(page);
     const receipts = recordReceipts(page, (id) => id);
@@ -557,7 +587,7 @@ const readAcrossClients = async (
         postReadReceipt(HOMESERVER, reader.accessToken, roomId, second, 'main'),
       ]);
       await syncRoundTrips(page);
-      await expectUnreadCounts(page, reader, roomId, roomName, 3);
+      await expectUnreadCounts(page, reader, roomId, roomName, 3 + threadCount);
       await expect(latest).toBeInViewport();
       await expect.poll(async () => (await scrollArea(page)).gap).toBeLessThanOrEqual(2);
       if (mode === 'partial-refocus') {
@@ -591,7 +621,7 @@ const readAcrossClients = async (
         expect(receipts, 'reload does not repeat the main receipt').toEqual(read);
         return;
       }
-      const report = page.locator(`[data-message-id="${second}"]`).first();
+      const report = page.locator(`[data-message-id="${classicReply ? replyId : second}"]`).first();
       await expect
         .poll(async () => (await report.boundingBox())?.height ?? 0)
         .toBeGreaterThan((await scrollArea(page)).height);
@@ -611,7 +641,7 @@ const readAcrossClients = async (
       ]);
     }
     older.resolve();
-    const firstUnreadText = `Watch report ${partialAdvance ? 3 : 1}:`;
+    const firstUnreadText = classicReply ? replyTitle : `Watch report ${partialAdvance ? 3 : 1}:`;
     const firstUnread = inTimeline(page, firstUnreadText);
     await expect(firstUnread).toBeInViewport({ timeout: 30_000 });
     await expect.poll(() => unreadLineInView(page)).toBe(true);
@@ -630,6 +660,8 @@ const readAcrossClients = async (
     expect(receipts, 'refocus while reading older rows').toEqual([]);
     expect(await unreadLineInView(page), 'the divider stays visible after Jump').toBe(true);
     await shot(page, `${scenario}-jump-divider`);
+
+    if (classicReply) return;
 
     if (mode === 'visible') {
       await expect(latest).not.toBeInViewport();
@@ -968,6 +1000,7 @@ test.describe('a room with an unloaded read marker', () => {
   });
 
   for (const { mode, title } of [
+    { mode: 'classic-reply', title: 'Classic Jump shows the first unread threaded reply' },
     { mode: 'partial-refocus', title: 'refocus reads a remote partial advance without jumping' },
     { mode: 'visible', title: 'a visible old divider does not hide Jump to Unread' },
     { mode: 'thread-only', title: 'Jump to Unread keeps the divider when only threads are unread' },

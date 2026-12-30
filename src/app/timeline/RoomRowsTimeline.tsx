@@ -82,7 +82,12 @@ import {
 import { useToolCallsShown } from '../messages/toolCallVisibility';
 import { useInlineCanvasPlacement } from '../messages/canvas/inlineCanvasPlacement';
 import { useBodySanitizeOptions } from '../messages/content/useBodySanitizeOptions';
-import { isTimelineRowHidden, pasteFileOwnsRow, roomTimelineRowSizing } from './roomTimelineRows';
+import {
+  findRoomUnreadRowIndex,
+  isTimelineRowHidden,
+  pasteFileOwnsRow,
+  roomTimelineRowSizing,
+} from './roomTimelineRows';
 import { resolveTimelineLayoutMetrics } from './timelineRowEstimate';
 import { useTimelineRowMeasurementResets } from './timelineRowMeasurements';
 import { isRenderableEvent } from '../event-store/timeline/roomTimelineEvents';
@@ -950,18 +955,20 @@ export function RoomRowsTimeline({
     scrollToUnreadRow: (markerId) => {
       const markerIndex = getLinkedTimelinesEventAbsoluteIndex(linkedTimelines, markerId);
       if (markerIndex === undefined) return false;
-      // The divider belongs to the next row, not the (possibly taller than the view) read row.
-      const next = loadedRoomEntries.findIndex(
-        ({ absoluteIndex, event }) =>
-          absoluteIndex > markerIndex &&
-          isEligibleUnreadRow(event) &&
-          !rowHiddenIds?.has(event.getId() ?? '')
+      const next = findRoomUnreadRowIndex(
+        roomProjection.entries,
+        markerIndex,
+        room,
+        {
+          hiddenCanvasIds,
+          ignoredUsersSet,
+          showHiddenEvents,
+          isHiddenByPlugin: isHiddenByThreadIgnore,
+          messageData: { approvalTimeline, ...replyPolicy },
+        },
+        membershipFolds.view
       );
-      // Keep later unread rows below the view rather than jumping straight to the live edge.
-      return (
-        next !== -1 &&
-        scrollToItem(rowIndexOfLoaded(roomProjection, next), { behavior: 'smooth', align: 'end' })
-      );
+      return next !== -1 && scrollToItem(next, { behavior: 'smooth', align: 'end' });
     },
     atBottom: state.atBottom,
     atBottomRef: state.atBottomRef,
