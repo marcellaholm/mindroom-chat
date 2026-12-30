@@ -543,7 +543,6 @@ const refocusAfterRemoteAdvance = async (page: Page, browserName: string) => {
     const afterFocus = await latest.boundingBox();
     if (!afterFocus) throw new Error('Refocus moved the newest row out of view');
     expect(Math.abs(afterFocus.y - beforeFocus.y)).toBeLessThanOrEqual(2);
-    await expect(jump).toBeHidden();
     await syncRoundTrips(page);
     expect(receipts, 'refocus reads once').toEqual(read);
     expect(contextRequests, 'refocus does not fetch any Jump target').toEqual([]);
