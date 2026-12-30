@@ -270,6 +270,7 @@ describe('CompactRoomView row rendering', () => {
     state.models = [makeViewModel('$first')];
     const props = {
       ...makeProps(),
+      sideQuestionsNow: 0,
       threadRootIds: ids,
       threadRecordMap: new Map(
         ids.map((threadRootId) => [
