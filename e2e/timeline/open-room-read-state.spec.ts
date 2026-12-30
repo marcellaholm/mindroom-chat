@@ -111,7 +111,7 @@ const scrollArea = (page: Page) =>
     if (!element) throw new Error('Timeline scroller missing');
     const { top, bottom, left, width, height } = element.getBoundingClientRect();
     const gap = Math.round(element.scrollHeight - element.clientHeight - element.scrollTop);
-    return { top, bottom, x: left + width / 2, y: top + height / 2, gap };
+    return { top, bottom, height, x: left + width / 2, y: top + height / 2, gap };
   });
 
 /** The reader turns the wheel down until the timeline is at its bottom. */
@@ -454,6 +454,8 @@ const readAcrossClients = async (
     | 'thread-only'
     | 'thread-after-edit' = 'history'
 ) => {
+  // Keep some of the unread rows below the viewport when Jump shows the first one.
+  if (mode === 'partial') await page.setViewportSize({ ...VIEWPORT, height: 460 });
   const scenario = `${browserName}_${mode}`;
   const partialAdvance = mode === 'partial' || mode === 'partial-refocus';
   const threadCount = Number(mode === 'thread-only' || mode === 'thread-after-edit');
@@ -465,8 +467,12 @@ const readAcrossClients = async (
     invite: [writer.userId],
   });
   await joinRoom(HOMESERVER, writer.accessToken, roomId);
-  const send = (body: string) =>
-    sendRoomMessage(HOMESERVER, writer.accessToken, roomId, { msgtype: 'm.text', body });
+  const send = (body: string, expanded = false) =>
+    sendRoomMessage(HOMESERVER, writer.accessToken, roomId, {
+      msgtype: 'm.text',
+      body,
+      ...(expanded && { 'io.mindroom.thread_summary': true }),
+    });
   const prior = await send('Last watch: the supply boat left at dusk.');
   // Fill the default 20-event startup window without adding any visible messages or replies.
   for (let index = 0; index < 20; index += 1) {
@@ -490,7 +496,12 @@ const readAcrossClients = async (
         'The replacement lines are in the west shed.',
         'Leave enough space for the noon ferry to turn.',
         'The next watch should check the lamp at the outer buoy.',
-      ].join('\n\n')
+        // A Jump must reveal the divider below this row, not the top of the read report.
+        ...(mode === 'partial' && index === 2
+          ? Array.from({ length: 32 }, (_, i) => `Inspection point ${i + 1}: no repairs needed.`)
+          : []),
+      ].join('\n\n'),
+      mode === 'partial' && index === 2
     );
     if (index === 2) second = newest;
     if (index === 4) fourth = newest;
@@ -580,6 +591,11 @@ const readAcrossClients = async (
         expect(receipts, 'reload does not repeat the main receipt').toEqual(read);
         return;
       }
+      const report = page.locator(`[data-message-id="${second}"]`).first();
+      await expect
+        .poll(async () => (await report.boundingBox())?.height ?? 0)
+        .toBeGreaterThan((await scrollArea(page)).height);
+      await expect(inTimeline(page, 'Watch report 3:')).not.toBeInViewport();
       await jump.click();
     } else {
       // An explicit jump fetches the detached marker if no other device advanced it.
@@ -600,7 +616,6 @@ const readAcrossClients = async (
     await expect(firstUnread).toBeInViewport({ timeout: 30_000 });
     await expect.poll(() => unreadLineInView(page)).toBe(true);
     expect(await unreadLineRows(page)).toEqual([expect.stringContaining(firstUnreadText)]);
-    await shot(page, `${scenario}-jump-divider`);
     await expect.poll(async () => (await scrollArea(page)).gap).toBeGreaterThan(2);
     await blurWindow(page);
     await refocusWindow(page);
@@ -613,6 +628,8 @@ const readAcrossClients = async (
       (partialAdvance ? 3 : 5) + threadCount
     );
     expect(receipts, 'refocus while reading older rows').toEqual([]);
+    expect(await unreadLineInView(page), 'the divider stays visible after Jump').toBe(true);
+    await shot(page, `${scenario}-jump-divider`);
 
     if (mode === 'visible') {
       await expect(latest).not.toBeInViewport();

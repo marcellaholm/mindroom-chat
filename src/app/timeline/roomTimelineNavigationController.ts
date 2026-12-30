@@ -40,6 +40,7 @@ export type RoomTimelineNavigationControllerOptions = {
   threadId?: string;
   setUnreadInfo?: Dispatch<SetStateAction<RoomUnreadInfo | undefined>>;
   unreadDestination?: RoomUnreadInfo;
+  scrollToUnreadRow?: (markerId: string) => boolean;
 };
 
 /** Jump to Latest, Jump to Unread, and reply-quote navigation for the room or thread timeline. */
@@ -71,7 +72,9 @@ export const useRoomTimelineNavigationController = (o: RoomTimelineNavigationCon
     cur.setUnreadInfo?.((previous) =>
       previous?.readUptoEventId === marker.readUptoEventId ? previous : marker
     );
-    void cur.handleOpenEvent(marker.readUptoEventId, false);
+    if (!cur.scrollToUnreadRow?.(marker.readUptoEventId)) {
+      void cur.handleOpenEvent(marker.readUptoEventId, false);
+    }
   }, [optsRef]);
 
   /** Click on a reply quote: open the quoted event (`data-event-id` on the clicked element). */

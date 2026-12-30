@@ -86,7 +86,10 @@ import { isTimelineRowHidden, pasteFileOwnsRow, roomTimelineRowSizing } from './
 import { resolveTimelineLayoutMetrics } from './timelineRowEstimate';
 import { useTimelineRowMeasurementResets } from './timelineRowMeasurements';
 import { isRenderableEvent } from '../event-store/timeline/roomTimelineEvents';
-import type { TimelineRange } from '../event-store/timeline/timelinePagination';
+import {
+  getLinkedTimelinesEventAbsoluteIndex,
+  type TimelineRange,
+} from '../event-store/timeline/timelinePagination';
 import { listTopSentinelStyle, TopActions } from './RoomTimelineOverlays';
 import {
   TimelineViewport,
@@ -944,6 +947,22 @@ export function RoomRowsTimeline({
     setTimeline: state.setTimeline,
     setUnreadInfo: state.setUnreadInfo,
     unreadDestination,
+    scrollToUnreadRow: (markerId) => {
+      const markerIndex = getLinkedTimelinesEventAbsoluteIndex(linkedTimelines, markerId);
+      if (markerIndex === undefined) return false;
+      // The divider belongs to the next row, not the (possibly taller than the view) read row.
+      const next = loadedRoomEntries.findIndex(
+        ({ absoluteIndex, event }) =>
+          absoluteIndex > markerIndex &&
+          isEligibleUnreadRow(event) &&
+          !rowHiddenIds?.has(event.getId() ?? '')
+      );
+      // Keep later unread rows below the view rather than jumping straight to the live edge.
+      return (
+        next !== -1 &&
+        scrollToItem(rowIndexOfLoaded(roomProjection, next), { behavior: 'smooth', align: 'end' })
+      );
+    },
     atBottom: state.atBottom,
     atBottomRef: state.atBottomRef,
     atLiveEndRef,
