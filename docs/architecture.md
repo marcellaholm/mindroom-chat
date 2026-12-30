@@ -122,6 +122,16 @@ The event repository indexes one summary per room and root by activity and refer
 
 All and Space restore up to 5,000 distinct roots across their eligible rooms, saved anchors first, without trimming the live list or deleting older history. Space can read more scoped pages near the end. Compact pages through room history as usual. Space can show live cards during the first local read when plain activity order and the room scope already apply. Totals and empty matches wait for a complete local catalogue. All retains its visit, and each client separately keeps its last completed Space first page for a compatible return. A paged Space rebuilds its bounded catalogue around saved anchors on remount. The current cards, counts and filters use the same entries, including cached-only cards. Warm Space counts include the current standalone scan and require completed search evidence for the requested encrypted rooms. Both recheck live entries, SDK changes, room state and receipt boundaries before reusing a card, and still reread stored discoveries on Back. The SDK Room tracks a redaction revision because cached history can redact a placed reply in place without `RoomEvent.Redaction`. Only global position is durable. Each view owns its scroll memory, pending work and detached hydration for visible cards, waiting signals and encrypted search.
 
+### Unfinished conversation work when navigating
+
+Full-thread Previous and Next preserve a recoverable composer draft but wait for a workflow answer to be cleared or a media edit to be cancelled or saved.
+An in-flight attachment preparation can still hold stepping, and stepping is unavailable while a side thread is kept.
+Back and a committed phone swipe explicitly leave the thread; returning restores the composer draft, not an unsent workflow answer.
+A cancelled swipe leaves both editors in place.
+Changing the main thread or switching between rooms in the same view can leave the side editor mounted and does not make its answer a reason to block the main navigation.
+Moving between a room and an All threads overview remounts the kept thread, so its draft and the account-wide pin return but its unsent answer does not.
+Replacing the kept thread waits for unfinished work in that panel; explicitly closing it removes the pin without a navigation hold.
+
 ### Searching downloaded history
 
 Find anything projects visible text from the account's committed event cache and SDK, independently of the quick title and server search paths.
