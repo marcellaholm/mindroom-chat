@@ -47,6 +47,7 @@ import {
   forgetConversationReply,
 } from '../composer/roomInputDrafts';
 import { RoomTimeline, type RoomTimelineProps } from '../timeline/RoomTimeline';
+import { ThreadBannerAskOnTheSide } from '../threads/ThreadBannerChrome';
 import { usePanelFrame } from '../ui/panels/panelFrameContext';
 import { useRoomNavigate } from '../navigation/useRoomNavigate';
 import {
@@ -244,6 +245,12 @@ export function ThreadView({
   );
   const paneRef = fileDropContainerRef ?? viewRef;
   const paneAvailable = !folded && !hidden && !passive && !parentCollapsed;
+  const askOnTheSide = composerShown && paneAvailable && !forkFrom ? onAskOnTheSide : undefined;
+  const threadHeader = useMemo(
+    () =>
+      header && <ThreadBannerAskOnTheSide value={askOnTheSide}>{header}</ThreadBannerAskOnTheSide>,
+    [askOnTheSide, header]
+  );
   const composerInteractive = paneAvailable && !loadingRoot;
   const dropTarget = composerInteractive ? paneRef : NO_DROPS;
   useShownConversationView(
@@ -374,10 +381,8 @@ export function ThreadView({
                       forkAt={draftForkAt}
                       forkTargetRoom={isCrossRoomDraft ? room : undefined}
                       canCompose={composerShown}
-                      onAskOnTheSide={
-                        composerShown && paneAvailable && !forkFrom ? onAskOnTheSide : undefined
-                      }
-                      threadHeader={header}
+                      onAskOnTheSide={askOnTheSide}
+                      threadHeader={threadHeader}
                       threadHeaderGapAbove={!roomHeader}
                       onThreadLoadError={onThreadLoadError}
                       onThreadHistoryUnavailable={onThreadHistoryUnavailable}

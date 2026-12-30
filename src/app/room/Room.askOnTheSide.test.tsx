@@ -71,6 +71,9 @@ vi.mock('../navigation/useRoomViewMode', () => ({
 vi.mock('./RoomViewHeader', () => ({ RoomViewHeader: () => null }));
 vi.mock('../timeline/RoomMessageAnnouncer', () => ({ RoomMessageAnnouncer: () => null }));
 vi.mock('../timeline/RoomTimeline', () => ({ RoomTimeline: TestTimeline }));
+vi.mock('focus-trap-react', () => ({
+  FocusTrap: ({ children }: { children: ReactNode }) => children,
+}));
 
 function TestTimeline({ threadId, forkAt, threadHeader, onAskOnTheSide }: RoomTimelineProps) {
   const startFork = useStartThreadFork(useRoom());
@@ -138,6 +141,7 @@ async function openRoom({
       return Response.json({ chunk: [] });
     },
   });
+  vi.spyOn(mx, 'supportsThreads').mockReturnValue(true);
   const room = new MatrixRoom(ROOM, mx, ME);
   room.currentState.setStateEvents([
     new MatrixEvent({
@@ -164,18 +168,19 @@ async function openRoom({
   room.updateMyMembership('join');
   mx.store.storeRoom(room);
   expect(room.hasEncryptionStateEvent()).toBe(encrypted);
-  for (const [id, body] of [
+  const [rootEvent, , ...replies] = [
     [REF.threadId, 'Greenhouse plan'],
     [OTHER, 'Orchard plan'],
     [REF.eventId, QUOTE],
     [NEXT_REPLY, 'Use clay pots.'],
-  ] as const) {
+  ].map(([id, body], index) =>
     room.addKnownEvent(
       new MatrixEvent({
         room_id: ROOM,
         event_id: id,
         sender: ME,
         type: 'm.room.message',
+        origin_server_ts: index + 1,
         content: {
           msgtype: 'm.text',
           body,
@@ -184,8 +189,9 @@ async function openRoom({
           }),
         },
       })
-    );
-  }
+    )
+  );
+  room.createThread(REF.threadId, rootEvent, replies, false);
   if (pick)
     localStorage.setItem(
       secondThreadStorageKey(ME),
@@ -310,6 +316,63 @@ afterEach(() => {
 const search = () => new URLSearchParams(window.location.search);
 const click = (pane: HTMLElement, name: string) =>
   act(async () => fireEvent.click(within(pane).getByRole('button', { name })));
+const askFromMenu = async (pane: HTMLElement) => {
+  await click(pane, 'Thread options');
+  const menu = await screen.findByRole('menu', { name: 'Thread options' });
+  await act(async () =>
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Ask on the side' }))
+  );
+};
+const latestDraftKey = getRoomInputDraftKey(
+  ME,
+  ROOM,
+  threadForkDraftId({ ...REF, eventId: NEXT_REPLY, kind: 'side' })
+);
+
+it('asks at the latest message with an empty focused composer', async () => {
+  await openRoom();
+  const main = screen.getByTestId('thread-column');
+  await askFromMenu(main);
+  expect(search().get('forkAt')).toBe(NEXT_REPLY);
+  expect(search().get('forkKind')).toBe('side');
+  const draft = composer(main);
+  expect(draft?.querySelector('blockquote')).toBeNull();
+  expect(draft?.querySelector('[data-slate-string]')).toBeNull();
+  await waitFor(() => expect(document.activeElement).toBe(draft));
+});
+
+it.each([false, true])('leaves a saved side draft intact (unsaved edit: %s)', async (blocked) => {
+  const { store, unsaved } = await openRoom();
+  restoreTextToDraft(store, latestDraftKey, [createParagraphElement('Is terracotta OK?')]);
+  if (blocked) store.set(unsaved, [{ id: 'edit', kind: 'transient' }]);
+  const main = screen.getByTestId('thread-column');
+  await askFromMenu(main);
+  expect(toPlainText(readStoredMsgDraft(latestDraftKey))).toBe('Is terracotta OK?');
+  if (blocked) {
+    expect(store.get(destinationNoticeAtom)).toBe('unfinishedWork');
+    expect(search().has('forkAt')).toBe(false);
+  } else {
+    expect(search().get('forkAt')).toBe(NEXT_REPLY);
+    expect(composer(main)?.textContent).toBe('Is terracotta OK?');
+  }
+});
+
+it('opens or refocuses a side draft from the kept thread’s banner', async () => {
+  await openRoom({ pick: OTHER });
+  const side = screen.getByTestId('second-thread-panel');
+  await askFromMenu(side);
+  expect(search().get('forkAt')).toBe(OTHER);
+  expect(search().get('forkKind')).toBe('side');
+  const main = screen.getByTestId('thread-column');
+  const draft = composer(main);
+  expect(draft?.querySelector('blockquote')).toBeNull();
+  expect(screen.getByTestId('second-thread-panel')).toBe(side);
+  const before = window.history.state.key;
+  await askFromMenu(side);
+  expect(window.history.state.key).toBe(before);
+  expect(composer(main)).toBe(draft);
+  await waitFor(() => expect(document.activeElement).toBe(draft));
+});
 
 it.each([undefined, OTHER])(
   'asks in the main column without changing the pin (%s)',

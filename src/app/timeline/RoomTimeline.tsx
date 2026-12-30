@@ -92,7 +92,7 @@ export type RoomTimelineProps = {
   forkTargetRoom?: Room;
   /** Whether the user can send messages in the destination room; suppresses draft compose prompts when false. */
   canCompose?: boolean;
-  onAskOnTheSide?: (target: ThreadForkRef, selectedText: string) => void;
+  onAskOnTheSide?: (target: ThreadForkRef, selectedText?: string) => void;
 };
 
 /**

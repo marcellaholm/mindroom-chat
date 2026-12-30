@@ -69,7 +69,7 @@ import { isConfirmedMatrixEventId } from '../event-store/threads/threadRouteUtil
 import { ThreadDetailsList } from './ThreadDetailsList';
 import { SecondThreadContext } from '../navigation/secondThread';
 import * as css from './ThreadActionsMenu.css';
-import { latestForkPoint } from '../event-store/threads/threadFork';
+import { latestForkPoint, type ThreadForkRef } from '../event-store/threads/threadFork';
 import { ForkIcon } from '../messages/ForkIcon';
 import { useStartThreadFork } from './fork/useStartThreadFork';
 import { canWriteThreadLink } from './links/threadLinkActions';
@@ -89,6 +89,8 @@ export type ThreadActionsMenuProps = ThreadMoveActions & {
   onClose: (nextIgnored?: boolean) => void;
   /** Omitted for the thread that is already open. */
   onOpenThread?: () => void;
+  /** Offered from a thread banner whose user can compose. */
+  onAskOnTheSide?: ((target: ThreadForkRef) => void) | undefined;
   /** Offered from the thread banner only. */
   onHideDetails?: () => void;
   /** Offered from the banner of a thread filling the page where it may show beside the messages. */
@@ -123,6 +125,7 @@ export function ThreadActionsMenu({
   anchor,
   onClose,
   onOpenThread,
+  onAskOnTheSide,
   onHideDetails,
   onShowBeside,
   onShowFull,
@@ -159,10 +162,13 @@ export function ThreadActionsMenu({
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   // Deactivate the focus trap before calling the parent's onClose so it can return focus to the trigger.
-  const [closing, setClosing] = useState<'close' | 'toggle-ignore'>();
+  const [closing, setClosing] = useState<'close' | 'toggle-ignore' | { afterClose: () => void }>();
   useEffect(() => {
     if (closing === 'toggle-ignore') toggleIgnore(onCloseRef.current);
-    else if (closing === 'close') onCloseRef.current();
+    else if (closing) {
+      onCloseRef.current();
+      if (closing !== 'close') closing.afterClose();
+    }
   }, [closing, toggleIgnore]);
   const closeFromDetail = useCallback(() => setClosing('close'), []);
   const [dialog, setDialog] = useState<OpenDialog | undefined>(initialDialog);
@@ -588,6 +594,13 @@ export function ThreadActionsMenu({
   const latestPoint = onOpenThread ? undefined : latestForkPoint(room, rootId);
   const forkItems: ThreadActionMenuItem[] = [];
   if (latestPoint && forksAnswered) {
+    if (onAskOnTheSide)
+      forkItems.push({
+        action: 'askOnTheSide',
+        label: t('thread.askOnTheSide'),
+        icon: ForkIcon,
+        onSelect: () => setClosing({ afterClose: () => onAskOnTheSide(latestPoint) }),
+      });
     forkItems.push({
       action: 'fork',
       label: t('threadFork.forkThread'),

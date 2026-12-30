@@ -306,6 +306,13 @@ export function agentGuides(t: Translate, keys: (id: ShortcutId) => string): Gui
       ['split', 'alternate', 'copy', 'direction']
     ),
     guide(
+      'ask-on-the-side',
+      'threads',
+      'How do I ask a side question without changing the current thread?',
+      `In an open thread, go to “${t('threadActions.more')}” (⋮) → “${t('thread.askOnTheSide')}” when offered. Write your question and choose “${t('composer.sendMessage')}” to start a separate thread from the latest message. You can also select text first to quote it in your question.`,
+      ['side question', 'branch', 'follow-up', 'fork']
+    ),
+    guide(
       'archive-room',
       'rooms-and-spaces',
       'How do I hide a room without leaving and bring it back?',

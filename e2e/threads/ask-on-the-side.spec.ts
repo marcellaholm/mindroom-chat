@@ -164,6 +164,40 @@ async function dragToSelectReply(page: Page, reply: Locator, endIn?: string) {
   await page.mouse.up();
 }
 
+test('asks from the thread menu without selecting text', async ({ page }) => {
+  test.setTimeout(240_000);
+  const { rootId, replyId } = await setup(page);
+  const thread = parent(page);
+  await thread.getByRole('button', { name: 'Thread options', exact: true }).click();
+  const menu = page.getByRole('menu', { name: 'Thread options', exact: true });
+  const ask = menu.getByRole('menuitem', { name: 'Ask on the side', exact: true });
+  await expect(ask).toBeVisible();
+  await ask.click();
+  await expect(menu).toHaveCount(0);
+  await expect(page).toHaveURL((url) => url.searchParams.get('forkAt') === replyId);
+  const draft = composer(thread);
+  await expect(draft).toBeFocused();
+  await expect(draft.locator('[data-slate-string]')).toHaveCount(0);
+  await expect(draft.locator('blockquote')).toHaveCount(0);
+
+  const sent = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'PUT' && response.url().includes('/send/m.room.message/')
+  );
+  await page.keyboard.type(question);
+  await page.keyboard.press('Enter');
+  const response = await sent;
+  expect(response.ok()).toBe(true);
+  expect(response.request().postDataJSON()).toMatchObject({
+    'io.mindroom.fork': { thread_id: rootId, event_id: replyId, kind: 'side' },
+  });
+  const { event_id: forkId } = (await response.json()) as { event_id: string };
+  await expect(body(thread, forkId)).toHaveText(question);
+  await thread.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(page).toHaveURL((url) => url.searchParams.get('threadId') === rootId);
+  await expect(body(thread, replyId)).toHaveText(streamText);
+});
+
 test('asks in the main column and returns to the parent', async ({ page }) => {
   test.setTimeout(240_000);
   const { owner, roomId, rootId, replyId, agentMessage } = await setup(page);

@@ -931,7 +931,7 @@ function RoomContent() {
                   onSwap={swapThreads}
                   // Switching rooms can unmount the main fork and discard its staged files.
                   onAskOnTheSide={
-                    isForkDraft && kept.roomId !== roomId
+                    panePaused || (isForkDraft && kept.roomId !== roomId)
                       ? undefined
                       : (ref, text) => askOnTheSide(ref, text, secondRoom)
                   }
@@ -1053,25 +1053,27 @@ function RoomContent() {
           exit();
         }
       : undefined;
-  const askOnTheSide = (target: ThreadForkRef, text: string, sideRoom?: MatrixRoom) => {
+  const askOnTheSide = (target: ThreadForkRef, text?: string, sideRoom?: MatrixRoom) => {
     if (blockThreadMove()) return;
     const source = sideRoom ?? room;
     const destination = source.roomId;
-    const fromEncryptedMessage = source.hasEncryptionStateEvent()
-      ? { fromEncryptedMessage: true as const }
-      : undefined;
     const ref: ThreadForkRef = { threadId: target.threadId, eventId: target.eventId, kind: 'side' };
-    const key = getRoomInputDraftKey(ownUserId, destination, threadForkDraftId(ref));
-    restoreTextToDraft(store, key, [
-      {
-        type: BlockType.BlockQuote,
-        children: text.split(/\r?\n/).map((line) => ({
-          type: BlockType.QuoteLine,
-          children: [{ text: line, ...fromEncryptedMessage }],
-        })),
-      },
-      createParagraphElement(),
-    ]);
+    if (text !== undefined) {
+      const fromEncryptedMessage = source.hasEncryptionStateEvent()
+        ? { fromEncryptedMessage: true as const }
+        : undefined;
+      const key = getRoomInputDraftKey(ownUserId, destination, threadForkDraftId(ref));
+      restoreTextToDraft(store, key, [
+        {
+          type: BlockType.BlockQuote,
+          children: text.split(/\r?\n/).map((line) => ({
+            type: BlockType.QuoteLine,
+            children: [{ text: line, ...fromEncryptedMessage }],
+          })),
+        },
+        createParagraphElement(),
+      ]);
+    }
     if (
       destination === roomId &&
       ref.threadId === threadId &&
