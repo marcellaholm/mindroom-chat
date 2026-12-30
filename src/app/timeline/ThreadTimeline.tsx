@@ -173,6 +173,11 @@ import {
   useTrustedRoomAccounts,
 } from './TimelineViewport';
 import type { RoomTimelineProps } from './RoomTimeline';
+import {
+  canWriteScroll,
+  deferVirtualizerResizeBatch,
+  readVirtualizerHoldOffset,
+} from './virtualizerPort';
 
 let loadedCostModule: typeof import('../threads/loadFullThreadConversationCost') | undefined;
 
@@ -195,14 +200,26 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
     eventId,
     threadReadingMemory
   );
-  const [focusItem, updateFocusItem] = useState<RoomTimelineFocusItem>();
-  const focusToken = useRef<RoomTimelineFocusItem>(undefined);
-  const setFocusItem = useCallback<typeof updateFocusItem>((next) => {
-    // Expiry and clearing a highlight do not start another jump.
-    if (next && typeof next !== 'function') focusToken.current = next;
-    updateFocusItem(next);
-  }, []);
+  const visit = JSON.stringify([room.roomId, threadId, eventId, forkAt]);
+  const visitRef = useLatestRef(visit);
   const readerScrolledRef = useViewScopedFlag(viewKey);
+  const [focusItem, updateFocusItem] = useState<RoomTimelineFocusItem>();
+  const focusToken = useRef<{ item: RoomTimelineFocusItem; visit: string; gesture?: number }>(
+    undefined
+  );
+  const setFocusItem = useCallback<typeof updateFocusItem>(
+    (next) => {
+      // Expiry and clearing a highlight do not start another jump.
+      if (next && typeof next !== 'function')
+        focusToken.current = {
+          item: next,
+          visit: visitRef.current,
+          gesture: readerScrolledRef.current.generation,
+        };
+      updateFocusItem(next);
+    },
+    [readerScrolledRef, visitRef]
+  );
   const threadUserScrolled = readerScrolledRef.current.value;
   const restoring = !!restore && !threadUserScrolled;
   const readingPlace = useRef<InitialThreadPlace>(undefined);
@@ -311,7 +328,7 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
         setFocusItem((current) => (current?.eventId === id ? undefined : current)),
       readInitialPlace: () => (readerScrolledRef.current.value ? undefined : readingPlace.current),
       readGestureGeneration: () => readerScrolledRef.current.generation ?? 0,
-      readFocusToken: () => focusToken.current,
+      readFocusToken: () => focusToken.current?.item,
     }),
     [
       beginThreadCacheWrite,
@@ -450,7 +467,6 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
   const initialBackwardLoading = session.snapshot.history.initialBackwardLoading;
   const threadLeadingOffsetRef = useLatestRef(threadLeadingOffset);
 
-  const visit = JSON.stringify([route.roomId, route.threadId, route.eventId, forkAt]);
   // Completing a restored place does not open the same visit at the bottom. Fork previews
   // can place their last row, but do not seed the parent viewport at the end.
   const openingAtLatest = bottomFollow.isOpeningThread(visit, visitOpensAtLatest);
@@ -1092,7 +1108,7 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
     backgroundState,
     readingMemory: threadReadingMemory,
     scheduled: scheduledTurns,
-    revealTarget: focusToken.current ?? routeFoldTarget,
+    revealTarget: focusToken.current?.item ?? routeFoldTarget,
   });
   const timelineAtLiveEnd = isTimelineAtLiveEnd({
     threadId,
@@ -1446,6 +1462,32 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
     threadEventIndexMapRef,
     threadId,
     threadTimelineTick: session.snapshot.timelineRevision,
+    threadFocusDivider:
+      eventId && focusEventId === eventId
+        ? {
+            unreadId: threadUnreadId,
+            commitTileSize: (tile) => {
+              // This layout effect schedules the commit instead of core's resize notification.
+              deferVirtualizerResizeBatch(
+                virtualizer,
+                { sync: false },
+                () => virtualizer.resizeItem(virtualizer.indexFromElement(tile), tile.offsetHeight),
+                () => undefined
+              );
+              forceLayoutRender();
+            },
+            canPreserve: () => {
+              const token = focusToken.current;
+              return (
+                token?.item === focusItem &&
+                token?.visit === visit &&
+                token.gesture === readerScrolledRef.current.generation &&
+                canWriteScroll(virtualizerRef.current) &&
+                readVirtualizerHoldOffset(virtualizerRef.current) === 0
+              );
+            },
+          }
+        : undefined,
     threadUserScrolled,
     timelineAtLiveEnd,
   });
