@@ -5,6 +5,7 @@ import type { MatrixClient } from 'matrix-js-sdk/lib/client';
 import { isJoinedRoom } from '../../navigation/routeVisibility';
 import type { Room } from 'matrix-js-sdk/lib/models/room';
 import { isEventId, isRoomId } from '../../lib/matrixIds';
+import { withSearchParam } from '../../routes/pathUtils';
 import {
   parseThreadForkRef,
   THREAD_FORK_KEY,
@@ -126,6 +127,19 @@ export const latestForkPoint = (room: Room, threadId: string): ThreadForkRef | u
   }
   return undefined;
 };
+
+/**
+ * The address of the fork draft at `ref` in room `roomId`. In its thread's own room the event is in
+ * the path, so the thread loads around it; in another room `threadId` stays unset.
+ */
+export const threadForkPath = (
+  roomPath: (roomId: string, eventId?: string) => string,
+  roomId: string,
+  { roomId: forkRoom = roomId, threadId, eventId: forkAt, kind: forkKind }: ThreadForkRef
+): string =>
+  forkRoom === roomId
+    ? withSearchParam(roomPath(roomId, forkAt), { threadId, forkAt, forkKind })
+    : withSearchParam(roomPath(roomId), { forkRoom, forkThread: threadId, forkAt, forkKind });
 
 export type CrossRoomForkDraftParams = {
   sourceRoomId: string;
