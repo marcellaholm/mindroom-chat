@@ -284,7 +284,6 @@ const useRoomRoute = () => {
     entryReturned: isReturnToRoom(location.state),
     entryRoomDestination: visit?.kind === 'room',
     visitId: visit?.visitId,
-    hiddenPin: getRoomThreadExitTargetFromHistoryState({ usr: location.state })?.hiddenPin,
     sameRoomForkAt: getSameRoomForkAt(search),
     forkRoom: search.get('forkRoom') ?? undefined,
     forkThread: search.get('forkThread') ?? undefined,
@@ -319,7 +318,6 @@ function RoomContent() {
     entryReturned,
     entryRoomDestination,
     visitId,
-    hiddenPin,
     sameRoomForkAt,
     forkRoom,
     forkThread,
@@ -463,7 +461,6 @@ function RoomContent() {
   const second = useSecondThread({
     mx: client,
     main,
-    hiddenPin,
     locationKey: entryKey,
     onMoveArrival: showMovedSecond,
     enabled: !mobile && !panePaused,
@@ -1084,7 +1081,7 @@ function RoomContent() {
       focusMainThread.current?.();
       return;
     }
-    startFork({ ...ref, roomId: destination }, destination, second.hiddenPin);
+    startFork({ ...ref, roomId: destination }, destination);
   };
   const secondSurface = shown?.id === 'thread';
   const secondShown = secondFits && secondSurface ? kept?.rootId : undefined;

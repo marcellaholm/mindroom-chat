@@ -75,15 +75,12 @@ export const useRetainSecondThread = (mx: MatrixClient) => {
 export const useSecondThread = ({
   mx,
   main,
-  hiddenPin,
   locationKey,
   onMoveArrival,
   enabled = true,
 }: {
   mx: MatrixClient;
   main?: ThreadDragData;
-  /** The root of a pin to keep hidden, as if it were still the main thread. */
-  hiddenPin?: string;
   locationKey: string;
   onMoveArrival?: (to: ViewedPlace) => void;
   enabled?: boolean;
@@ -110,14 +107,14 @@ export const useSecondThread = ({
     if (sameThread(savedSecondThread(key)?.thread, selected)) persist(undefined);
     store.set(pickAtom, null);
   }, [key, persist, pickAtom, selected, store]);
+  const isMain = sameThread(main, selected);
   const rootId = selected?.rootId;
-  const hidden = sameThread(main, selected) || (!!rootId && rootId === hiddenPin);
   const sourceRoomId = selected?.roomId;
   useThreadRootEvent(joined, rootId);
   const rootStatus = joined && rootId ? secondThreadRootStatus(joined, rootId) : 'loading';
   const verified = rootStatus === 'ready';
   const invalid = joined && (joined.isSpaceRoom() || rootStatus === 'invalid');
-  const thread = enabled && picked && joined && !invalid && !hidden ? picked.thread : undefined;
+  const thread = enabled && picked && joined && !invalid && !isMain ? picked.thread : undefined;
   useLayoutEffect(() => {
     if (!enabled) return;
     if (store.get(pickAtom) === undefined) store.set(pickAtom, picked ?? null);
@@ -197,7 +194,6 @@ export const useSecondThread = ({
     controlEnabled: enabled,
     occupied: !!joined && !invalid,
     thread,
-    hiddenPin: hidden ? rootId : undefined,
     room: thread ? joined : undefined,
     verified,
     focus: !!thread && !!picked?.focus,

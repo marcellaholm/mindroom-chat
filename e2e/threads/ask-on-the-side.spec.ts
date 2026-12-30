@@ -297,7 +297,9 @@ test('asks in the main column and returns to the parent', async ({ page }) => {
   await expect(ask).toHaveText('Keep this ordinary fork draft');
 });
 
-test('keeps the side pane closed after expanding its thread and asking', async ({ page }) => {
+test('shows an expanded pin beside its side question, and hides it again on Back', async ({
+  page,
+}) => {
   test.setTimeout(240_000);
   const { roomId, rootId, replyId } = await setup(page);
   await page.goto(`/home/${encodeURIComponent(roomId)}/`);
@@ -313,13 +315,17 @@ test('keeps the side pane closed after expanding its thread and asking', async (
   const ask = composer(parent(page));
   await expect(ask.locator('blockquote')).toHaveText(streamText);
   await expect(ask).toBeFocused();
-  await expect(side(page)).toHaveCount(0);
+  // The pin shows whenever its thread is not the main one, as beside any other thread.
+  await expect(body(side(page), replyId)).toBeVisible();
   await page.keyboard.insertText(question);
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(
     (url) => !url.searchParams.has('forkAt') && url.searchParams.get('threadId') !== rootId
   );
   await expect(parent(page).getByText(question, { exact: true })).toBeVisible();
+  await expect(body(side(page), replyId)).toBeVisible();
+  await parent(page).getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(body(parent(page), replyId)).toBeVisible();
   await expect(side(page)).toHaveCount(0);
 });
 
