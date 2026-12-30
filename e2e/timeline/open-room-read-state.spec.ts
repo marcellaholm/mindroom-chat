@@ -170,6 +170,17 @@ const recordReceipts = (page: Page, label: (eventId: string) => string): Receipt
   return receipts;
 };
 
+/** Keep idle sync barriers short without changing startup or already-short polls. */
+const shortenSyncPolls = (page: Page) =>
+  page.route(
+    (url) => url.pathname.endsWith('/sync') && Number(url.searchParams.get('timeout')) > 1_000,
+    (route) => {
+      const url = new URL(route.request().url());
+      url.searchParams.set('timeout', '1000');
+      return route.continue({ url: url.href });
+    }
+  );
+
 /** Resolves after `count` more of the page's /sync requests have come back. */
 const syncRoundTrips = async (page: Page, count = 2) => {
   for (let index = 0; index < count; index += 1) {
@@ -211,18 +222,25 @@ const sidebarCount = async (page: Page, roomName: string): Promise<number> => {
   return digits ? Number(digits) : 0;
 };
 
-/**
- * The room's badge and the server's count once the page has had two /sync round trips to take in
- * what the server knows, so a failure shows both.
- */
+/** Samples both sources so a count mismatch shows the badge and the server value. */
 const badgeAndServer = async (page: Page, reader: Account, roomId: string, roomName: string) => {
-  await syncRoundTrips(page);
   const [badge, server] = await Promise.all([
     sidebarCount(page, roomName),
     serverCount(reader, roomId),
   ]);
   return { badge, server };
 };
+
+const expectUnreadCounts = (
+  page: Page,
+  reader: Account,
+  roomId: string,
+  roomName: string,
+  count: number
+) =>
+  expect
+    .poll(() => badgeAndServer(page, reader, roomId, roomName), { timeout: 30_000 })
+    .toEqual({ badge: count, server: count });
 
 /** Saves a screenshot when OPEN_ROOM_READ_SHOTS names a directory. */
 const shot = async (page: Page, name: string) => {
@@ -268,6 +286,7 @@ const readOnFocus = async (page: Page, browserName: string) => {
   await send(`Log entry ${HISTORY - 1}`);
   await send(`Log entry ${HISTORY}`);
 
+  await shortenSyncPolls(page);
   await loginWithPassword(page, {
     homeserver: HOMESERVER,
     username: reader.username,
@@ -298,24 +317,28 @@ const readOnFocus = async (page: Page, browserName: string) => {
   await expect(inTimeline(page, 'Away message 5:')).toBeInViewport({
     timeout: 30_000,
   });
-  const whileAway = await badgeAndServer(page, reader, roomId, roomName);
+  await expectUnreadCounts(page, reader, roomId, roomName, 5);
+  await expect.poll(async () => (await scrollArea(page)).gap).toBeLessThanOrEqual(2);
+  await syncRoundTrips(page, 1);
   expect(receipts, 'receipts while the window is not focused').toEqual([]);
-  expect(whileAway).toEqual({ badge: 5, server: 5 });
-  expect((await scrollArea(page)).gap).toBeLessThanOrEqual(2);
 
   // Back at the live edge, the five short messages are read and the line stays above the first.
   await refocusWindow(page);
+  const shortReceipt = [{ type: 'm.read', event: 'Away message 5', thread: 'main' }];
   await expect
     .poll(() => receipts, { timeout: 15_000, message: 'a receipt for the newest message' })
-    .toEqual([{ type: 'm.read', event: 'Away message 5', thread: 'main' }]);
+    .toEqual(shortReceipt);
   expect(await unreadLineRows(page)).toEqual([expect.stringContaining('Away message 1:')]);
-  expect(await badgeAndServer(page, reader, roomId, roomName)).toEqual({ badge: 0, server: 0 });
+  await expectUnreadCounts(page, reader, roomId, roomName, 0);
+  await syncRoundTrips(page);
+  expect(receipts, 'one receipt after refocusing at the live edge').toEqual(shortReceipt);
   await shot(page, `${browserName}-refocus-five-read`);
   receipts.splice(0);
 
   await page.reload();
   await expect(inTimeline(page, 'Away message 5:')).toBeInViewport({ timeout: 60_000 });
-  expect(await badgeAndServer(page, reader, roomId, roomName)).toEqual({ badge: 0, server: 0 });
+  await syncRoundTrips(page);
+  await expectUnreadCounts(page, reader, roomId, roomName, 0);
   expect(receipts, 'receipts after reloading the room just read').toEqual([]);
 
   const sendReports = async (title: string) => {
@@ -341,8 +364,7 @@ const readOnFocus = async (page: Page, browserName: string) => {
   await expect(inTimeline(page, 'Long report 12:')).toBeVisible({
     timeout: 30_000,
   });
-  await expect.poll(() => sidebarCount(page, roomName)).toBe(12);
-  expect(await serverCount(reader, roomId)).toBe(12);
+  await expectUnreadCounts(page, reader, roomId, roomName, 12);
   await expect.poll(async () => (await scrollArea(page)).gap).toBeLessThanOrEqual(2);
   expect(receipts, 'receipts while the window is not focused').toEqual([]);
 
@@ -350,7 +372,7 @@ const readOnFocus = async (page: Page, browserName: string) => {
   await refocusWindow(page);
   const longReceipt = [{ type: 'm.read', event: 'Long report 12', thread: 'main' }];
   await expect.poll(() => receipts, { timeout: 15_000 }).toEqual(longReceipt);
-  expect(await badgeAndServer(page, reader, roomId, roomName)).toEqual({ badge: 0, server: 0 });
+  await expectUnreadCounts(page, reader, roomId, roomName, 0);
   await expect.poll(() => unreadLineInView(page), { timeout: 15_000 }).toBe(true);
   expect(await unreadLineRows(page)).toEqual([expect.stringContaining('Long report 1:')]);
   expect((await scrollArea(page)).gap).toBeGreaterThan(2);
@@ -358,7 +380,8 @@ const readOnFocus = async (page: Page, browserName: string) => {
   await shot(page, `${browserName}-refocus-at-line`);
 
   await backToBottom(page);
-  expect(await badgeAndServer(page, reader, roomId, roomName)).toEqual({ badge: 0, server: 0 });
+  await expectUnreadCounts(page, reader, roomId, roomName, 0);
+  await syncRoundTrips(page);
   expect(receipts, 'receipts after scrolling to the live edge again').toEqual(longReceipt);
   expect(await unreadLineInView(page)).toBe(false);
 
@@ -385,8 +408,7 @@ const readOnFocus = async (page: Page, browserName: string) => {
   await expect.poll(() => unreadLineInView(page)).toBe(true);
   expect(await unreadLineRows(page)).toEqual([expect.stringContaining('Follow-up report 1:')]);
   expect((await scrollArea(page)).gap).toBeGreaterThan(2);
-  await expect.poll(() => serverCount(reader, roomId)).toBe(0);
-  await expect.poll(() => sidebarCount(page, roomName)).toBe(0);
+  await expectUnreadCounts(page, reader, roomId, roomName, 0);
   expect(receipts, 'one receipt despite repeated focus notifications').toEqual(followUpReceipt);
 };
 
@@ -440,6 +462,7 @@ const readAcrossClients = async (page: Page, browserName: string) => {
   const latest = inTimeline(page, 'Watch report 5:');
   const jump = page.getByRole('button', { name: 'Jump to Unread', exact: true });
   try {
+    await shortenSyncPolls(page);
     await loginWithPassword(page, {
       homeserver: HOMESERVER,
       username: reader.username,
@@ -455,7 +478,8 @@ const readAcrossClients = async (page: Page, browserName: string) => {
 
     // At the newest row without the prior marker, focus must not discard the unread history.
     await refocusWindow(page);
-    expect(await badgeAndServer(page, reader, roomId, roomName)).toEqual({ badge: 5, server: 5 });
+    await expectUnreadCounts(page, reader, roomId, roomName, 5);
+    await syncRoundTrips(page);
     expect(receipts, 'refocus with the prior marker still unloaded').toEqual([]);
 
     // An explicit jump can fetch that marker and show the first of the same five messages.
@@ -476,7 +500,8 @@ const readAcrossClients = async (page: Page, browserName: string) => {
     await expect(latest).not.toBeInViewport();
     await blurWindow(page);
     await refocusWindow(page);
-    expect(await badgeAndServer(page, reader, roomId, roomName)).toEqual({ badge: 5, server: 5 });
+    await expectUnreadCounts(page, reader, roomId, roomName, 5);
+    await syncRoundTrips(page);
     expect(receipts, 'refocus while reading older rows').toEqual([]);
 
     await postReadReceipt(HOMESERVER, reader.accessToken, roomId, newest, 'main');
@@ -486,7 +511,8 @@ const readAcrossClients = async (page: Page, browserName: string) => {
     await page.reload();
     await expect(latest).toBeInViewport({ timeout: 60_000 });
     await expect(jump).toBeHidden();
-    expect(await badgeAndServer(page, reader, roomId, roomName)).toEqual({ badge: 0, server: 0 });
+    await syncRoundTrips(page);
+    await expectUnreadCounts(page, reader, roomId, roomName, 0);
     expect(receipts, 'the separate Matrix session alone read the five messages').toEqual([]);
   } finally {
     older.resolve();
@@ -541,6 +567,7 @@ const openRoomBadge = async (page: Page, browserName: string) => {
     timeout: 60_000,
   });
 
+  await syncRoundTrips(page);
   const before = await badgeAndServer(page, reader, roomId, roomName);
   expect(before.server, 'server count before the room opens').toBeGreaterThan(0);
   expect(before.badge, 'badge before the room opens').toBe(before.server);
@@ -550,6 +577,7 @@ const openRoomBadge = async (page: Page, browserName: string) => {
     timeout: 60_000,
   });
   await page.waitForTimeout(3_000);
+  await syncRoundTrips(page);
   const open = await badgeAndServer(page, reader, roomId, roomName);
   // The two threads stay unread: the reader opened neither.
   expect(open.server, 'server count with the room open').toBeGreaterThanOrEqual(5);
@@ -589,6 +617,7 @@ const openRoomBadge = async (page: Page, browserName: string) => {
   await expect(menu).toHaveCount(0);
   await expect.poll(() => opener.evaluate((button) => button.matches(':focus'))).toBe(true);
   const stillUnread = open.badge + 1;
+  await syncRoundTrips(page);
   expect(await badgeAndServer(page, reader, roomId, roomName)).toEqual({
     badge: stillUnread,
     server: stillUnread,
@@ -602,6 +631,7 @@ const openRoomBadge = async (page: Page, browserName: string) => {
   await expect.poll(() => serverCount(reader, roomId)).toBe(5);
 
   await openPath(page, `/home/${encodeURIComponent(otherId)}/`);
+  await syncRoundTrips(page);
   const after = await badgeAndServer(page, reader, roomId, roomName);
   expect(after, 'unread replies after leaving the room').toEqual({ badge: 5, server: 5 });
 };
@@ -664,6 +694,7 @@ const badgeThroughReload = async (page: Page, browserName: string) => {
   }, roomName);
   await page.reload();
   await expect.poll(() => sidebarCount(page, roomName), { timeout: 60_000 }).toBe(2);
+  await syncRoundTrips(page);
   const settled = await badgeAndServer(page, reader, roomId, roomName);
   const samples = await page.evaluate(
     () => (window as unknown as { badgeSamples: string[] }).badgeSamples
