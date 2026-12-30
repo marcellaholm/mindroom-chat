@@ -1,5 +1,6 @@
-import { expect, test, type Request } from '@playwright/test';
+import { expect, test, type Request, type Route } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { loginWithPassword } from '../helpers/auth';
 import {
   DISPOSABLE_HOMESERVER as homeserver,
@@ -8,7 +9,9 @@ import {
 import { createPrivateRoom, joinRoom, matrixFetch } from '../helpers/matrix';
 import { roomMoreOptions } from '../helpers/roomMenu';
 
-// Opt-in diagnostic on a disposable Matrix + LiveKit slot (scripts/e2e-rtc.sh).
+// With a disposable Matrix + LiveKit slot (scripts/e2e-rtc.sh), opt in explicitly:
+// E2E_CROSS_TAB_LEAVE_DIAGNOSTIC=1 npx playwright test \
+//   e2e/calls/cross-tab-leave-diagnostic.spec.ts --project=chromium
 test.skip(
   process.env.E2E_CROSS_TAB_LEAVE_DIAGNOSTIC !== '1',
   'Set E2E_CROSS_TAB_LEAVE_DIAGNOSTIC=1'
@@ -25,7 +28,7 @@ const callMember = 'org.matrix.msc3401.call.member';
 test('second-tab Room Leave can overtake a slow MatrixRTC withdrawal (#187)', async ({
   page: owner,
 }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(150_000);
   const run = randomUUID().slice(0, 8);
   const alice = await registerDisposableUser(`leaver_${run}`, randomUUID());
   const bob = await registerDisposableUser(`observer_${run}`, randomUUID());
@@ -36,11 +39,15 @@ test('second-tab Room Leave can overtake a slow MatrixRTC withdrawal (#187)', as
   });
   await joinRoom(homeserver, alice.accessToken, roomId);
   const roomPath = `/rooms/${encodeURIComponent(roomId)}`;
-  const read = <T>(suffix: string) =>
-    matrixFetch<T>(homeserver, `${roomPath}${suffix}`, { accessToken: bob.accessToken });
-  const roomMembership = async () =>
-    (await read<{ membership: string }>(`/state/m.room.member/${encodeURIComponent(alice.userId)}`))
-      .membership;
+  const read = <T>(suffix: string, signal = AbortSignal.timeout(10_000)) =>
+    matrixFetch<T>(homeserver, `${roomPath}${suffix}`, { accessToken: bob.accessToken, signal });
+  const roomMembership = async (signal?: AbortSignal) =>
+    (
+      await read<{ membership: string }>(
+        `/state/m.room.member/${encodeURIComponent(alice.userId)}`,
+        signal
+      )
+    ).membership;
 
   // Exercise the SDK's standard state-event withdrawal even on servers with delayed events.
   await owner.route(
@@ -86,24 +93,71 @@ test('second-tab Room Leave can overtake a slow MatrixRTC withdrawal (#187)', as
     request.method() === 'PUT' &&
     new URL(request.url()).pathname.endsWith(`${roomPath}${statePath}`) &&
     request.postData() === '{}';
+  const hold: { withdrawal?: { route: Route; notBefore: number }; closed: boolean } = {
+    closed: false,
+  };
   await owner.route(
     (url) => url.pathname.endsWith(`${roomPath}${statePath}`),
     async (route) => {
-      if (isWithdrawal(route.request())) await new Promise((resolve) => setTimeout(resolve, 6_500));
-      await route.continue();
+      if (!isWithdrawal(route.request())) return route.continue();
+      // Keep retries from bypassing the hold, including after a failed setup check.
+      if (hold.closed || hold.withdrawal) return route.abort();
+      // The test owns continuing or aborting this paused browser request.
+      hold.withdrawal = { route, notBefore: performance.now() + 6_500 };
     }
   );
-  const [result] = await Promise.all([
-    owner.waitForResponse((response) => isWithdrawal(response.request())),
-    (async () => {
-      await Promise.all([
-        owner.waitForRequest(isWithdrawal),
-        panel.getByRole('button', { name: 'End', exact: true }).click(),
+
+  const result = await test.step('Order Room Leave before the held withdrawal', async () => {
+    let released = false;
+    try {
+      await panel.getByRole('button', { name: 'End', exact: true }).click({ timeout: 10_000 });
+      await expect
+        .poll(() => Boolean(hold.withdrawal), {
+          timeout: 10_000,
+          message: 'End must start an actual MatrixRTC withdrawal before clicking Leave',
+        })
+        .toBe(true);
+      const pending = hold.withdrawal;
+      if (!pending) throw new Error('No intercepted MatrixRTC withdrawal');
+
+      const leaveBy = performance.now() + 15_000;
+      const cannotOrder = (cause?: unknown) =>
+        new Error('Could not order Room Leave before withdrawal: Bob did not observe Leave', {
+          cause,
+        });
+      await leave.click({ timeout: 5_000 });
+      for (;;) {
+        const remaining = Math.ceil(leaveBy - performance.now());
+        if (remaining <= 0) throw cannotOrder();
+        const signal = AbortSignal.timeout(remaining);
+        const membership = await roomMembership(signal).catch((error: unknown) => {
+          if (signal.aborted) throw cannotOrder(error);
+          throw error;
+        });
+        if (membership === 'leave') break;
+        await delay(Math.min(100, remaining));
+      }
+
+      // Both gates are required: the hold exceeds the app's 5s window and Bob saw Leave.
+      while (performance.now() < pending.notBefore) {
+        await delay(Math.ceil(pending.notBefore - performance.now()));
+      }
+      const [response, sent] = await Promise.allSettled([
+        owner.waitForResponse((res) => res.request() === pending.route.request(), {
+          timeout: 10_000,
+        }),
+        pending.route.continue(),
       ]);
-      await leave.click();
-      await expect.poll(roomMembership).toBe('leave');
-    })(),
-  ]);
+      released = sent.status === 'fulfilled';
+      if (sent.status === 'rejected') throw sent.reason;
+      if (response.status === 'rejected') throw response.reason;
+      return response.value;
+    } finally {
+      hold.closed = true;
+      // Abort a paused request on setup failure without hiding the original error.
+      if (!released) await hold.withdrawal?.route.abort().catch(() => {});
+    }
+  });
   if (!result.ok()) {
     expect(result.status()).toBe(403);
     expect(await result.json()).toMatchObject({ errcode: 'M_FORBIDDEN' });
