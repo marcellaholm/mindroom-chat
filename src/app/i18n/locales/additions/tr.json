@@ -909,7 +909,7 @@
       },
       "voiceInputButtons": {
         "title": "Sesli giriş düğmeleri",
-        "description": "Mesaj yazma alanında hangi sesli giriş düğmelerinin görüneceğini seçin. Klavye kısayolları çalışmaya devam eder.",
+        "description": "Mesaj yazma alanında hangi sesli giriş düğmelerinin görüneceğini seçin.",
         "both": "İkisi de",
         "voice": "Yalnızca sesli mesajlar",
         "dictation": "Yalnızca dikte",
@@ -3120,8 +3120,6 @@
     },
     "dictation": {
       "label": "Dikte et",
-      "onDevice": "Bu cihazda yazıya dökme",
-      "onServer": "MindRoom sunucusunda yazıya dökme",
       "temporarilyUnavailable": "Dikte kullanılamıyor — yeniden bağlanıyor",
       "cancel": "Dikteyi iptal et",
       "pause": "Dikteyi duraklat",

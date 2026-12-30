@@ -893,7 +893,7 @@
       },
       "voiceInputButtons": {
         "title": "语音输入按钮",
-        "description": "选择消息编辑区要显示的语音按钮。键盘快捷键仍可使用。",
+        "description": "选择消息编辑区要显示的语音按钮。",
         "both": "两者都显示",
         "voice": "仅显示语音消息",
         "dictation": "仅显示听写",
@@ -3026,8 +3026,6 @@
     },
     "dictation": {
       "label": "听写",
-      "onDevice": "在此设备上转写",
-      "onServer": "在 MindRoom 服务器上转写",
       "temporarilyUnavailable": "听写不可用 — 正在重新连接",
       "cancel": "取消听写",
       "pause": "暂停听写",

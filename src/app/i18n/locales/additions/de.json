@@ -909,7 +909,7 @@
       },
       "voiceInputButtons": {
         "title": "Spracheingabetasten",
-        "description": "Wähle, welche Tasten für die Spracheingabe im Nachrichtenfeld erscheinen. Tastenkürzel funktionieren weiterhin.",
+        "description": "Wähle, welche Tasten für die Spracheingabe im Nachrichtenfeld erscheinen.",
         "both": "Beide",
         "voice": "Nur Sprachnachrichten",
         "dictation": "Nur Diktieren",
@@ -3120,8 +3120,6 @@
     },
     "dictation": {
       "label": "Diktieren",
-      "onDevice": "Transkription auf diesem Gerät",
-      "onServer": "Transkription auf dem MindRoom-Server",
       "temporarilyUnavailable": "Diktat nicht verfügbar — Verbindung wird wiederhergestellt",
       "cancel": "Diktat abbrechen",
       "pause": "Diktat pausieren",

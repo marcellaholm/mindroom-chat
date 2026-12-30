@@ -510,7 +510,7 @@ export function agentGuides(t: Translate, keys: (id: ShortcutId) => string): Gui
       'voice-input-buttons',
       'messages',
       'How do I choose which voice input buttons appear?',
-      `Go to ${voiceButtonsPath}. Open the menu and choose which buttons to show. This changes the buttons shown for your account, not the shortcuts or where dictation is transcribed.`,
+      `Go to ${voiceButtonsPath}. Open the menu and choose which buttons to show. This changes the buttons shown for your account.`,
       ['microphone', 'dictation', 'record', 'hide voice buttons'],
       voiceButtonsLink
     ),

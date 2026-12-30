@@ -3971,7 +3971,7 @@
         ],
         "requires": []
       },
-      "description": "Choose which voice buttons appear in the composer. Keyboard shortcuts still work.",
+      "description": "Choose which voice buttons appear in the composer.",
       "fixed_params": {
         "setting": "voiceInputButtons"
       },
@@ -8560,7 +8560,7 @@
       "question": "How do I start a voice call?"
     },
     {
-      "answer": "Go to Settings → Chats → “Voice input buttons”. Open the menu and choose which buttons to show. This changes the buttons shown for your account, not the shortcuts or where dictation is transcribed.",
+      "answer": "Go to Settings → Chats → “Voice input buttons”. Open the menu and choose which buttons to show. This changes the buttons shown for your account.",
       "group": "messages",
       "id": "voice-input-buttons",
       "keywords": [

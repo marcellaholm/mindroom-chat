@@ -925,7 +925,7 @@
       },
       "voiceInputButtons": {
         "title": "Botões de entrada de voz",
-        "description": "Escolha quais botões de voz aparecem no editor de mensagens. Os atalhos de teclado continuam funcionando.",
+        "description": "Escolha quais botões de voz aparecem no editor de mensagens.",
         "both": "Ambos",
         "voice": "Apenas mensagens de voz",
         "dictation": "Apenas ditado",
@@ -3214,8 +3214,6 @@
     },
     "dictation": {
       "label": "Ditar",
-      "onDevice": "Transcrição neste dispositivo",
-      "onServer": "Transcrição no servidor MindRoom",
       "temporarilyUnavailable": "Ditado indisponível — a restabelecer a ligação",
       "cancel": "Cancelar ditado",
       "pause": "Pausar ditado",

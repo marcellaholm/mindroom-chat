@@ -893,7 +893,7 @@
       },
       "voiceInputButtons": {
         "title": "Tombol input suara",
-        "description": "Pilih tombol suara yang muncul di penyusun pesan. Pintasan keyboard tetap berfungsi.",
+        "description": "Pilih tombol suara yang muncul di penyusun pesan.",
         "both": "Keduanya",
         "voice": "Pesan suara saja",
         "dictation": "Dikte saja",
@@ -3026,8 +3026,6 @@
     },
     "dictation": {
       "label": "Dikte",
-      "onDevice": "Transkripsi di perangkat ini",
-      "onServer": "Transkripsi di server MindRoom",
       "temporarilyUnavailable": "Dikte tidak tersedia — menghubungkan ulang",
       "cancel": "Batalkan dikte",
       "pause": "Jeda dikte",

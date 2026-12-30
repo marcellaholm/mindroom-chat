@@ -893,7 +893,7 @@
       },
       "voiceInputButtons": {
         "title": "音声入力ボタン",
-        "description": "メッセージ入力欄に表示する音声ボタンを選びます。キーボードショートカットは引き続き使えます。",
+        "description": "メッセージ入力欄に表示する音声ボタンを選びます。",
         "both": "両方",
         "voice": "音声メッセージのみ",
         "dictation": "音声入力のみ",
@@ -3026,8 +3026,6 @@
     },
     "dictation": {
       "label": "音声入力",
-      "onDevice": "このデバイスで文字起こし",
-      "onServer": "MindRoom サーバーで文字起こし",
       "temporarilyUnavailable": "音声入力を利用できません — 再接続中",
       "cancel": "音声入力をキャンセル",
       "pause": "音声入力を一時停止",

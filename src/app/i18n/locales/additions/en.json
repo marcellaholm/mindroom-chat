@@ -909,7 +909,7 @@
       },
       "voiceInputButtons": {
         "title": "Voice input buttons",
-        "description": "Choose which voice buttons appear in the composer. Keyboard shortcuts still work.",
+        "description": "Choose which voice buttons appear in the composer.",
         "both": "Both",
         "voice": "Voice messages only",
         "dictation": "Dictation only",
@@ -3120,8 +3120,6 @@
     },
     "dictation": {
       "label": "Dictate",
-      "onDevice": "Transcription on this device",
-      "onServer": "Transcription on the MindRoom server",
       "temporarilyUnavailable": "Dictation unavailable — reconnecting",
       "cancel": "Cancel dictation",
       "pause": "Pause dictation",

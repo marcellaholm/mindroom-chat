@@ -925,7 +925,7 @@
       },
       "voiceInputButtons": {
         "title": "Pulsanti di input vocale",
-        "description": "Scegli quali pulsanti vocali mostrare nell’editor dei messaggi. Le scorciatoie da tastiera continuano a funzionare.",
+        "description": "Scegli quali pulsanti vocali mostrare nell’editor dei messaggi.",
         "both": "Entrambi",
         "voice": "Solo messaggi vocali",
         "dictation": "Solo dettatura",
@@ -3214,8 +3214,6 @@
     },
     "dictation": {
       "label": "Detta",
-      "onDevice": "Trascrizione su questo dispositivo",
-      "onServer": "Trascrizione sul server MindRoom",
       "temporarilyUnavailable": "Dettatura non disponibile — riconnessione in corso",
       "cancel": "Annulla dettatura",
       "pause": "Metti in pausa dettatura",

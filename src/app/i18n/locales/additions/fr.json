@@ -925,7 +925,7 @@
       },
       "voiceInputButtons": {
         "title": "Boutons de saisie vocale",
-        "description": "Choisissez les boutons de saisie vocale qui s’affichent dans l’éditeur de messages. Les raccourcis clavier restent actifs.",
+        "description": "Choisissez les boutons de saisie vocale qui s’affichent dans l’éditeur de messages.",
         "both": "Les deux",
         "voice": "Messages vocaux seulement",
         "dictation": "Dictée seulement",
@@ -3214,8 +3214,6 @@
     },
     "dictation": {
       "label": "Dicter",
-      "onDevice": "Transcription sur cet appareil",
-      "onServer": "Transcription sur le serveur MindRoom",
       "temporarilyUnavailable": "Dictée indisponible — reconnexion en cours",
       "cancel": "Annuler la dictée",
       "pause": "Mettre la dictée en pause",

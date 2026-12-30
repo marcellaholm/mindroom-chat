@@ -893,7 +893,7 @@
       },
       "voiceInputButtons": {
         "title": "語音輸入按鈕",
-        "description": "選擇訊息編輯區要顯示的語音按鈕。鍵盤快速鍵仍可使用。",
+        "description": "選擇訊息編輯區要顯示的語音按鈕。",
         "both": "兩者都顯示",
         "voice": "僅顯示語音訊息",
         "dictation": "僅顯示聽寫",
@@ -3026,8 +3026,6 @@
     },
     "dictation": {
       "label": "聽寫",
-      "onDevice": "在此裝置上轉錄",
-      "onServer": "在 MindRoom 伺服器上轉錄",
       "temporarilyUnavailable": "聽寫無法使用 — 正在重新連線",
       "cancel": "取消聽寫",
       "pause": "暫停聽寫",

@@ -24,7 +24,6 @@ export type DictationCapsuleProps = {
   snapshot: DictationSnapshot;
   sending?: boolean;
   showingLive?: boolean;
-  transcriptionLocation?: string;
   onCancel?: () => void;
   onPause?: () => void;
   onResume?: () => void;
@@ -63,7 +62,6 @@ export function DictationCapsule({
   snapshot,
   sending = false,
   showingLive = false,
-  transcriptionLocation,
   onCancel,
   onPause = noop,
   onResume = noop,
@@ -222,8 +220,6 @@ export function DictationCapsule({
     subtleStatus = errorMessage;
   }
 
-  const note = subtleStatus ?? transcriptionLocation;
-
   return (
     <div className={voiceCss.Container}>
       <RecordingCapsule
@@ -256,9 +252,9 @@ export function DictationCapsule({
           </CapsuleControlButton>
         }
         bottom={
-          note ? (
+          subtleStatus ? (
             <Text size="T200" className={css.StatusNote}>
-              {note}
+              {subtleStatus}
             </Text>
           ) : null
         }
