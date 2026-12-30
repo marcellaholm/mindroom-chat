@@ -940,10 +940,7 @@ export const useTimelineMessageFeature = ({
           threadId: owner,
           editId: edit?.getId(),
           eventId:
-            forksAnswered &&
-            !original.isSending() &&
-            !target?.roomId &&
-            eventRoom.roomId === room.roomId
+            !original.isSending() && !target?.roomId && eventRoom.roomId === room.roomId
               ? (target?.eventId ?? '')
               : '',
         };
@@ -1449,6 +1446,7 @@ export const useTimelineMessageFeature = ({
     isScheduledPromptRow,
     joinsQuietMarkerRun,
     forksByPoint,
+    forksAnswered,
     forkToRoomDialog,
     wrapExpansion,
     markLiveExpansionCandidate,

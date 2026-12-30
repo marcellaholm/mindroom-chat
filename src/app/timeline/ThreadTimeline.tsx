@@ -2047,7 +2047,7 @@ export function ThreadTimeline(props: Omit<RoomTimelineProps, 'threadId'> & { th
   return (
     <HeldInlineCanvasFramingContext value={reportHeldFraming}>
       {viewport}
-      {onAskOnTheSide && scrollElement && !hideOpeningThreadRows && (
+      {onAskOnTheSide && feature.forksAnswered && scrollElement && !hideOpeningThreadRows && (
         <ThreadSelectionAction
           key={viewKey}
           scroller={scrollElement}

@@ -198,6 +198,52 @@ test('asks from the thread menu without selecting text', async ({ page }) => {
   await expect(body(thread, replyId)).toHaveText(streamText);
 });
 
+test('dismisses the settled Ask action when replies switch to the room', async ({ page }) => {
+  test.setTimeout(100_000);
+  const { owner, roomId, replyId } = await setup(page);
+  const setMode = async (mode: 'thread' | 'mixed' | 'room') => {
+    const response = page.waitForResponse(async (reply) => {
+      if (!reply.url().includes('/sync?') || !reply.ok()) return false;
+      const sync = await reply.json();
+      return sync.rooms?.join?.[roomId]?.timeline?.events?.some(
+        (event: { type: string; content?: { mode?: string } }) =>
+          event.type === 'io.mindroom.thread_mode' && event.content?.mode === mode
+      );
+    });
+    await sendStateEvent(homeserver, owner.accessToken, roomId, 'io.mindroom.thread_mode', '', {
+      mode,
+    });
+    const { next_batch: batch } = (await (await response).json()) as { next_batch: string };
+    // The SDK issues the next sync only after applying the state.
+    await expect
+      .poll(async () =>
+        (await page.requests()).some(
+          (request) =>
+            request.url().includes('/sync?') &&
+            new URL(request.url()).searchParams.get('since') === batch
+        )
+      )
+      .toBe(true);
+  };
+  await setMode('thread');
+  const draft = composer(parent(page));
+  await draft.fill('Keep this parent draft');
+  await selectBody(body(parent(page), replyId));
+  await expect(action(page)).toBeVisible();
+  const thread = page.url();
+  let sends = 0;
+  page.on('request', (request) => {
+    if (request.method() === 'PUT' && request.url().includes('/send/m.room.message/')) sends += 1;
+  });
+  await setMode('mixed');
+  await expect(action(page)).toBeVisible();
+  await setMode('room');
+  await expect(action(page)).toHaveCount(0);
+  await expect(page).toHaveURL(thread);
+  await expect(draft).toHaveText('Keep this parent draft');
+  expect(sends).toBe(0);
+});
+
 test('asks in the main column and returns to the parent', async ({ page }) => {
   test.setTimeout(240_000);
   const { owner, roomId, rootId, replyId, agentMessage } = await setup(page);
