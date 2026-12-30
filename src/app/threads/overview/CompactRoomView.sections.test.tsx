@@ -314,12 +314,19 @@ it.each([
   ({ columns, section }) => {
     seedSideQuestion();
     const ids = ['$a', sideQuestion, '$job'];
-    const draw = (rest: string[]) => {
+    const draw = (rest: string[], hasBackgroundJob = false) => {
       state.sections = [
         { id: 'needsYou', rootIds: ['$a'] },
         { id: section, rootIds: [sideQuestion, ...rest] },
       ];
-      return view(ids, true, room, undefined, columns, false, recordsFor(ids));
+      const records = recordsFor(ids);
+      if (section === 'done')
+        Object.assign(records.get(sideQuestion)!.status, {
+          isResolved: true,
+          hasBackgroundApproval: true,
+          hasBackgroundJob,
+        });
+      return view(ids, true, room, undefined, columns, false, records);
     };
     const { container, rerender } = render(draw([]));
     const folded = () =>
@@ -329,6 +336,11 @@ it.each([
     rerender(draw(['$job']));
     expect(folded()?.querySelector('[data-workflow-count]')?.textContent).toBe('1');
     expect(container.querySelector('[data-thread-root-id="$job"]')).toBeNull();
+    if (section === 'done') {
+      rerender(draw(['$job'], true));
+      expect(screen.queryByRole('button', { name: 'threadFork.sideQuestionCount' })).toBeNull();
+      expect(folded()?.querySelector('[data-workflow-count]')?.textContent).toBe('2');
+    }
   }
 );
 

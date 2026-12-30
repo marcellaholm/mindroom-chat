@@ -1138,7 +1138,7 @@ for (const phone of [false, true]) {
       page,
     }) => {
       test.setTimeout(240_000);
-      const { rootId, replyId, owner, roomId, agentMessage } = await setup(page);
+      const { rootId, replyId, owner, agent, roomId, agentMessage } = await setup(page);
       const fork = await sendRoomMessage(homeserver, owner.accessToken, roomId, {
         msgtype: 'm.text',
         body: question,
@@ -1181,15 +1181,39 @@ for (const phone of [false, true]) {
       await parent(page).getByRole('button', { name: 'Back', exact: true }).click();
       await expect(chip).toBeVisible();
 
-      // Resolved into the folded Done section, it stays in its parent's menu and out of the count.
       await page
         .getByRole('group', { name: 'Thread layout' })
         .getByRole('button', { name: 'Group', exact: true })
         .click();
+      await allowBackgroundJobsState(homeserver, owner.accessToken, roomId);
+      await sendStateEvent(
+        homeserver,
+        agent.accessToken,
+        roomId,
+        'io.mindroom.background_jobs',
+        agent.userId,
+        {
+          jobs: [
+            {
+              job_id: 'watering',
+              thread_id: fork,
+              kind: 'tool',
+              tool: 'water_ferns',
+              status: 'awaiting_approval',
+              requester_id: owner.userId,
+              started_at: new Date().toISOString(),
+            },
+          ],
+        }
+      );
+      await expect(forkCard.locator('[data-compact-card-waiting-badge="approval"]')).toBeVisible();
+      await expect(chip).toHaveCount(0);
+
       const other = await sendRoomMessage(homeserver, owner.accessToken, roomId, {
         msgtype: 'm.text',
         body: 'Repot the moss',
       });
+      // Resolving clears the wait even while the published approval remains in room state.
       for (const id of [fork, other])
         await sendStateEvent(
           homeserver,

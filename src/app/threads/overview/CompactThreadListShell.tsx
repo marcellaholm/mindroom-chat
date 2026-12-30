@@ -14,6 +14,7 @@ import type { ThreadFilterState } from '../../event-store/threads/roomThreadOver
 import type { CompactThreadCardViewModel, ThreadRecord } from '../../event-store/threads/types';
 import { isThreadPinned, subscribePendingPins } from '../../event-store/threads/threadPinning';
 import { RESOLVED_TAG } from '../../event-store/threads/threadTags';
+import { threadWaitingKind } from '../../event-store/threads/threadWorkflow';
 import { useLatestRef } from '../../lib/hooks/useLatestRef';
 import { motionAllowed } from '../../ui/listMotion';
 import { cueListFold } from '../../ui/listMotionFold';
@@ -83,7 +84,7 @@ function useCompactSideQuestions(
         status.isUnread ||
         status.isStreaming ||
         status.hasBackgroundJob ||
-        status.hasBackgroundApproval ||
+        threadWaitingKind(undefined, status) ||
         status.hasWaitingSignal ||
         status.hasFailedSend ||
         status.hasPendingSend ||
@@ -109,7 +110,7 @@ function useCompactSideQuestions(
     return forks;
   }, [getRecord, heldVisibleRows, now, pins, room, sections, shownRows]);
   const ids = useMemo(() => [...candidates.keys()], [candidates]);
-  const waiting = useWaitingThreadIds(room, room?.client, room?.myUserId, ids);
+  const waiting = useWaitingThreadIds(room, room?.client, room?.myUserId, ids, getRecord);
   return useMemo(() => {
     const groups = new Map<string, ThreadFork[]>();
     const hidden = new Map<string, boolean>();
