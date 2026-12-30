@@ -9,7 +9,8 @@ import {
 import { createPrivateRoom, joinRoom, matrixFetch } from '../helpers/matrix';
 import { roomMoreOptions } from '../helpers/roomMenu';
 
-// With a disposable Matrix + LiveKit slot (scripts/e2e-rtc.sh), opt in explicitly:
+// Use an already provisioned disposable Matrix + LiveKit stack; pass --rtc when preparing an
+// explicit slot with scripts/e2e-slot.sh. Opt in by running this spec directly in Chromium:
 // E2E_CROSS_TAB_LEAVE_DIAGNOSTIC=1 npx playwright test \
 //   e2e/calls/cross-tab-leave-diagnostic.spec.ts --project=chromium
 test.skip(
