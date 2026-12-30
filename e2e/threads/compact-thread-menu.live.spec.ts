@@ -1,6 +1,7 @@
 import { expect, test, type Route } from '@playwright/test';
 import { getHomeserver, getPrimaryCredentials, hasPrimaryCredentials } from '../env';
 import { expectLoggedInShellStable, loginWithPassword } from '../helpers/auth';
+import { threadCardControls } from '../helpers/threadCardMenu';
 import {
   createDefaultThreadFilterState,
   createPrivateRoom,
@@ -238,7 +239,9 @@ test('compact thread actions update tags, summaries and status without opening t
   expect(page.url()).toBe(overviewUrl);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await card.locator('..').getByRole('button', { name: 'Thread options', exact: true }).focus();
+  await threadCardControls(card)
+    .getByRole('button', { name: 'Thread options', exact: true })
+    .focus();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('menu', { name: 'Thread options' })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('thread-context-menu-narrow.png') });

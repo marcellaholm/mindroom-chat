@@ -433,6 +433,46 @@ it.each(['press', 'menu'] as const)(
   }
 );
 
+it('keeps a pressed pinned parent clickable when its last side question becomes unread', () => {
+  seedSideQuestion();
+  state.pinned = ['$a'];
+  const ids = ['$a', sideQuestion];
+  const onThreadClick = vi.fn();
+  const draw = (isUnread: boolean) => {
+    const records = recordsFor(ids);
+    records.get(sideQuestion)!.status.isUnread = isUnread;
+    return (
+      <CompactRoomView
+        room={room}
+        threadRootIds={ids}
+        threadRecordMap={records}
+        onThreadClick={onThreadClick}
+        compactRoomScrollStateRef={{ current: viewMemory }}
+      />
+    );
+  };
+  const { container, rerender } = render(draw(false));
+  const card = (id: string) =>
+    container.querySelector<HTMLButtonElement>(`[data-thread-root-id="${id}"]`);
+  const chip = () => screen.queryByRole('button', { name: 'threadFork.sideQuestionCount' });
+  const parent = card('$a')!;
+  expect(chip()).not.toBeNull();
+  expect(card(sideQuestion)).toBeNull();
+  act(() => parent.focus());
+  fireEvent.pointerDown(parent, { isPrimary: true });
+
+  rerender(draw(true));
+
+  expect(card(sideQuestion)).not.toBeNull();
+  expect(chip()).toBeNull();
+  expect(card('$a')).toBe(parent);
+  expect(document.activeElement).toBe(parent);
+  fireEvent.pointerUp(parent, { isPrimary: true });
+  fireEvent.click(parent);
+  expect(onThreadClick).toHaveBeenCalledOnce();
+  expect(onThreadClick).toHaveBeenCalledWith('$a', expect.anything(), expect.anything());
+});
+
 it('shows a newly unread grouped question in Open while the parent menu holds order', async () => {
   seedSideQuestion();
   const ids = ['$a', sideQuestion, '$job'];

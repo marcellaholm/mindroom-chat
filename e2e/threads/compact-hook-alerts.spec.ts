@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { loginWithPassword } from '../helpers/auth';
+import { threadCardControls } from '../helpers/threadCardMenu';
 import {
   DISPOSABLE_HOMESERVER as HOMESERVER,
   disposableHomeserverIsUp,
@@ -25,7 +26,7 @@ test('a bare hook alert shows one row without obscuring its time or losing its b
   const title = alert.getByTitle('Check finished');
   const avatar = alert.getByTitle('Mara');
   const time = alert.getByText(/^\d+\s?m(in)?$/);
-  const menu = alert.locator('..').getByRole('button', { name: 'More options' });
+  const menu = threadCardControls(alert).getByRole('button', { name: 'More options' });
 
   await expect(alert).toHaveAccessibleName(/Check finished.*Last activity/);
   await expect(alert.getByText(/No replies yet/)).toBeHidden();
@@ -97,7 +98,7 @@ test('desktop actions stay clear of an alert title and time on hover and focus',
   await expect(alert.getByText('No replies yet', { exact: true })).toBeHidden();
   const title = alert.getByTitle(alertTitle);
   const time = alert.getByText(/^\d+\s?m(in)?$/);
-  const resolve = alert.locator('..').locator('[data-compact-thread-resolve]');
+  const resolve = threadCardControls(alert).locator('[data-compact-thread-resolve]');
   const strip = resolve.locator('..');
   await expect(strip.getByRole('button')).toHaveCount(4);
   await expect(strip).toHaveCSS('opacity', '0');

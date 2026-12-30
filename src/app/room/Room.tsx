@@ -117,6 +117,7 @@ import { AttachmentViewer } from '../messages/viewers/AttachmentViewer';
 import { DockAttachmentButton, ViewerOverlay } from '../messages/content/FileContent';
 import { AttachmentSidePanel } from './AttachmentSidePanel';
 import { useAttachmentTabs } from './useAttachmentTabs';
+import { getForkKind } from '../routes/pathUtils';
 import { RoomView, type RoomViewProps } from './RoomView';
 import { useShownThreadComposer } from './useShownThreadComposer';
 import { removeRecentThread } from '../event-store/threads/recentThreads';
@@ -370,7 +371,7 @@ function RoomContent() {
     };
   }, [forkSourceRoom, rawCrossRoomFork, room]);
   const isForkDraft = !!sameRoomForkAt || !!crossRoomFork;
-  const forkKind = search.get('forkKind') === 'side' ? 'side' : undefined;
+  const forkKind = getForkKind(search);
 
   // The Full view shows no thread routes, so a link to a thread brings the threads back, as an
   // action from a thread does. A direct chat between people always shows Threads.

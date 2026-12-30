@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FocusTrap } from 'focus-trap-react';
 import { Icon, Text, config, type RectCords } from 'folds';
 import { useAppLanguageCode } from '../../i18n/useAppLanguageCode';
 import type { Room } from 'matrix-js-sdk';
+import { markOverlayDismissed, setOverlayOpenerFallback } from '../../lib/overlayFocus';
 import { ForkIcon } from '../../messages/ForkIcon';
 import * as reactionCss from '../../messages/reactions/Reaction.css';
 import { useRelativeTime } from '../../i18n/useRelativeTime';
@@ -46,10 +47,12 @@ export function ThreadForksChip({
   room,
   forks,
   onOpen,
+  getFocusFallback,
 }: {
   room: Room;
   forks: ThreadFork[];
   onOpen?: (threadId: string) => void;
+  getFocusFallback?: () => HTMLElement | null;
 }) {
   const { t } = useTranslation();
   const { navigateRoomThread } = useRoomNavigate();
@@ -57,6 +60,15 @@ export function ThreadForksChip({
     count: forks.length,
   });
   const [anchor, setAnchor] = useState<RectCords>();
+  const menuRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(
+    () => () => {
+      // The last grouped question can take its chip and the focused menu with it.
+      const menu = menuRef.current;
+      if (menu?.contains(menu.ownerDocument.activeElement)) markOverlayDismissed(menu);
+    },
+    []
+  );
   // A click outside or Escape closes it; the trap then lets the click through.
   const closeMenu = () => {
     setAnchor(undefined);
@@ -73,7 +85,11 @@ export function ThreadForksChip({
         data-thread-forks-chip
         // Never flush under the message, as the thread badge keeps off it.
         style={{ marginBlockStart: config.space.S200, ...(onOpen && { alignSelf: 'flex-start' }) }}
-        onClick={(evt) => setAnchor(evt.currentTarget.getBoundingClientRect())}
+        onClick={({ currentTarget }) => {
+          if (getFocusFallback)
+            setOverlayOpenerFallback(currentTarget, () => getFocusFallback() ?? false);
+          setAnchor(currentTarget.getBoundingClientRect());
+        }}
       >
         <Icon size="100" src={ForkIcon} aria-hidden="true" />
         <Text as="span" size="L400">
@@ -82,6 +98,7 @@ export function ThreadForksChip({
       </button>
       {anchor && (
         <PopOut
+          ref={getFocusFallback ? menuRef : undefined}
           anchor={anchor}
           offset={4}
           align="Start"

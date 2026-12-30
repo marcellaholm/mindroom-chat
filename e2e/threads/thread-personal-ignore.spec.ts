@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { loginWithPassword } from '../helpers/auth';
+import { threadCardControls } from '../helpers/threadCardMenu';
 import { COMPACT_VIEW, expectCompactCardCount } from '../helpers/compactCards';
 import { createRoom } from '../helpers/createRoom';
 import {
@@ -82,7 +83,10 @@ const openRoom = async (page: Page) => {
 };
 
 const ignoreFromMenu = async (page: Page, card: Locator) => {
-  const options = card.locator('..').getByRole('button', { name: 'Thread options', exact: true });
+  const options = threadCardControls(card).getByRole('button', {
+    name: 'Thread options',
+    exact: true,
+  });
   await card.hover();
   await options.click();
   await page

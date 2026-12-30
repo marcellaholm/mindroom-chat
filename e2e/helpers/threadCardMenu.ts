@@ -3,6 +3,9 @@ import { expect, type Locator, type Page } from '@playwright/test';
 export const threadCard = (page: Page, rootId: string): Locator =>
   page.locator(`[data-thread-root-id="${rootId}"]`);
 
+export const threadCardControls = (card: Locator): Locator =>
+  card.locator('xpath=ancestor::*[@data-compact-card-swipe="track"][1]');
+
 export const openThreadCardMenu = async (page: Page, rootId: string) => {
   await threadCard(page, rootId).click({ button: 'right' });
   const menu = page.getByRole('menu', { name: 'Thread options' });
