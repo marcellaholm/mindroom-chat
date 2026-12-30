@@ -333,7 +333,11 @@ export const useTimelineReadReceiptController = (
       }
       if (context.readsMainTimeline === false) return;
       const marker = context.unreadInfo;
-      const readUptoEventId = readUptoEventIdRef?.current;
+      const currentMarker = getRoomUnreadInfo(context.room);
+      // A remote receipt may close the gap even while the reading divider stays detached.
+      const readUptoEventId = currentMarker?.inLiveTimeline
+        ? currentMarker.readUptoEventId
+        : readUptoEventIdRef?.current;
       if (!marker?.inLiveTimeline) {
         if (atBottomRef.current) readRoomOnNextFrame(context, readUptoEventId, stillReading);
         return;
@@ -345,7 +349,7 @@ export const useTimelineReadReceiptController = (
       )
         return;
       // The divider stays after reading. Only jump if it still marks the unread boundary.
-      if (getRoomUnreadInfo(room)?.readUptoEventId !== marker.readUptoEventId) {
+      if (currentMarker?.readUptoEventId !== marker.readUptoEventId) {
         readRoomOnNextFrame(context, readUptoEventId, stillReading);
         return;
       }

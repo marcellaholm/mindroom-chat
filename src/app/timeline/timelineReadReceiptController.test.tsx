@@ -973,6 +973,31 @@ describe('useTimelineReadReceiptController bottom detection and receipts', () =>
     );
 
     it.each([
+      { gap: 0, current: '$arrival', reads: 1 },
+      { gap: 90, current: '$arrival', reads: 0 },
+      { gap: 0, current: '$detached', reads: 0 },
+    ])(
+      'refocus with a detached divider and receipt $current at gap $gap',
+      ({ gap, current, reads }) => {
+        const { area } = focusArea(gap);
+        const handleOpenEvent = vi.fn();
+        mount(
+          optionsWith({
+            ...liveMarkerOptions('$detached', current),
+            unreadInfo: { inLiveTimeline: false, readUptoEventId: '$detached' },
+            getScrollElement: () => area,
+            handleOpenEvent,
+          })
+        );
+
+        focusWindow();
+        runFrames();
+        expect(handleOpenEvent).not.toHaveBeenCalled();
+        expect(markMainTimelineAsRead).toHaveBeenCalledTimes(reads);
+      }
+    );
+
+    it.each([
       ['above the live follow edge', 90, {}],
       ['outside the live window', 0, { atLiveEndRef: { current: false } }],
       ['when the marker becomes detached', 0, liveMarkerOptions('$detached')],

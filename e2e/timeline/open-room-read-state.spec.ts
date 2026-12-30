@@ -446,10 +446,16 @@ const readOnFocus = async (page: Page, browserName: string) => {
 const readAcrossClients = async (
   page: Page,
   browserName: string,
-  mode: 'history' | 'partial' | 'visible' | 'thread-only' | 'thread-after-edit' = 'history'
+  mode:
+    | 'history'
+    | 'partial'
+    | 'partial-refocus'
+    | 'visible'
+    | 'thread-only'
+    | 'thread-after-edit' = 'history'
 ) => {
   const scenario = `${browserName}_${mode}`;
-  const partialAdvance = mode === 'partial';
+  const partialAdvance = mode === 'partial' || mode === 'partial-refocus';
   const threadCount = Number(mode === 'thread-only' || mode === 'thread-after-edit');
   const reader = await registerAndLogin(`${scenario}_reader`);
   const writer = await registerAndLogin(`${scenario}_writer`);
@@ -532,7 +538,7 @@ const readAcrossClients = async (
     await syncRoundTrips(page);
     expect(receipts, 'refocus with the prior marker still unloaded').toEqual([]);
 
-    // Keep the browser blurred until the explicit jump; the advance alone must not move it.
+    // The advance alone must not move the blurred browser or send a receipt.
     if (partialAdvance) {
       await blurWindow(page);
       await Promise.all([
@@ -543,6 +549,37 @@ const readAcrossClients = async (
       await expectUnreadCounts(page, reader, roomId, roomName, 3);
       await expect(latest).toBeInViewport();
       await expect.poll(async () => (await scrollArea(page)).gap).toBeLessThanOrEqual(2);
+      if (mode === 'partial-refocus') {
+        for (const report of [3, 4, 5]) {
+          // eslint-disable-next-line no-await-in-loop
+          await expect(inTimeline(page, `Watch report ${report}:`)).toBeAttached();
+        }
+        expect(receipts, 'a remote advance while blurred does not read the rest').toEqual([]);
+        const beforeFocus = await latest.boundingBox();
+        if (!beforeFocus) throw new Error('The newest main row must be in view before refocus');
+
+        await refocusWindow(page);
+        const read = [{ type: 'm.read', event: newest, thread: 'main' }];
+        await expect.poll(() => receipts, { timeout: 12_000 }).toEqual(read);
+        await expectUnreadCounts(page, reader, roomId, roomName, 0);
+        await expect(latest).toBeInViewport();
+        await expect.poll(async () => (await scrollArea(page)).gap).toBeLessThanOrEqual(2);
+        const afterFocus = await latest.boundingBox();
+        if (!afterFocus) throw new Error('Refocus moved the newest main row out of view');
+        expect(Math.abs(afterFocus.y - beforeFocus.y)).toBeLessThanOrEqual(2);
+        await expect(jump).toBeHidden();
+        await syncRoundTrips(page);
+        expect(receipts, 'refocus reads once without jumping').toEqual(read);
+        await shot(page, `${scenario}-refocus-read`);
+
+        await page.reload();
+        await expect(latest).toBeInViewport({ timeout: 60_000 });
+        await expect(jump).toBeHidden();
+        await syncRoundTrips(page);
+        await expectUnreadCounts(page, reader, roomId, roomName, 0);
+        expect(receipts, 'reload does not repeat the main receipt').toEqual(read);
+        return;
+      }
       await jump.click();
     } else {
       // An explicit jump fetches the detached marker if no other device advanced it.
@@ -914,6 +951,7 @@ test.describe('a room with an unloaded read marker', () => {
   });
 
   for (const { mode, title } of [
+    { mode: 'partial-refocus', title: 'refocus reads a remote partial advance without jumping' },
     { mode: 'visible', title: 'a visible old divider does not hide Jump to Unread' },
     { mode: 'thread-only', title: 'Jump to Unread keeps the divider when only threads are unread' },
     {
