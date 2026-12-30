@@ -85,6 +85,7 @@ import { useBodySanitizeOptions } from '../messages/content/useBodySanitizeOptio
 import { isTimelineRowHidden, pasteFileOwnsRow, roomTimelineRowSizing } from './roomTimelineRows';
 import { resolveTimelineLayoutMetrics } from './timelineRowEstimate';
 import { useTimelineRowMeasurementResets } from './timelineRowMeasurements';
+import { isRenderableEvent } from '../event-store/timeline/roomTimelineEvents';
 import type { TimelineRange } from '../event-store/timeline/timelinePagination';
 import { listTopSentinelStyle, TopActions } from './RoomTimelineOverlays';
 import {
@@ -157,12 +158,6 @@ export function RoomRowsTimeline({
   const isHiddenByThreadIgnore = useCallback(
     (event: MatrixEvent) => isHiddenByThreadIgnoreId(event.getId() ?? ''),
     [isHiddenByThreadIgnoreId]
-  );
-  const unreadDestination = useRoomTimelineUnreadDestination(
-    mx,
-    room,
-    state.unreadInfo,
-    showThreadRepliesInRoom || isIgnoredFilterActive(threadIndex.effectiveThreadFilterState)
   );
   const viewKey = `${room.roomId}|`;
   const findScopeKey = `${viewKey}|${viewMode}`;
@@ -462,6 +457,34 @@ export function RoomRowsTimeline({
   const isHiddenBeforeFolding = useMemo(
     () => hiddenBeforeAttachmentSendFolding(attachmentSends, isHiddenWithPastes),
     [attachmentSends, isHiddenWithPastes]
+  );
+  const { showHiddenEvents, hideMembershipEvents, hideNickAvatarEvents } = settings;
+  const isEligibleUnreadRow = useCallback(
+    (event: MatrixEvent) =>
+      isRenderableEvent(
+        event,
+        room,
+        undefined,
+        ignoredUsersSet,
+        showHiddenEvents,
+        hideMembershipEvents,
+        hideNickAvatarEvents
+      ) && !isHiddenBeforeFolding(event),
+    [
+      room,
+      ignoredUsersSet,
+      showHiddenEvents,
+      hideMembershipEvents,
+      hideNickAvatarEvents,
+      isHiddenBeforeFolding,
+    ]
+  );
+  const unreadDestination = useRoomTimelineUnreadDestination(
+    mx,
+    room,
+    state.unreadInfo,
+    showThreadRepliesInRoom || isIgnoredFilterActive(threadIndex.effectiveThreadFilterState),
+    isEligibleUnreadRow
   );
   const shelfRows = useMemo(() => {
     void rowDataRevision;

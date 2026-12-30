@@ -306,7 +306,7 @@ describe('the edits a room keeps of a message', () => {
     const unreadInfo = getRoomUnreadInfo(room);
     expect(unreadInfo).toMatchObject({ readUptoEventId: '$edit-1', inLiveTimeline: true });
     // So the room offers no jump to an unread message it does not have.
-    expect(getRoomTimelineUnreadDestination(room, unreadInfo, false)).toBeUndefined();
+    expect(getRoomTimelineUnreadDestination(room, unreadInfo, false, () => true)).toBeUndefined();
   });
 
   describe('of a stream, the edits that finish it', () => {

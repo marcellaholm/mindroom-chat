@@ -12,6 +12,7 @@ import {
   joinRoom,
   matrixFetch,
   postReadReceipt,
+  sendMessageEdit,
   sendRoomMessage,
   sendStateEvent,
   type MatrixSession,
@@ -445,10 +446,11 @@ const readOnFocus = async (page: Page, browserName: string) => {
 const readAcrossClients = async (
   page: Page,
   browserName: string,
-  mode: 'history' | 'partial' | 'visible' | 'thread-only' = 'history'
+  mode: 'history' | 'partial' | 'visible' | 'thread-only' | 'thread-after-edit' = 'history'
 ) => {
   const scenario = `${browserName}_${mode}`;
   const partialAdvance = mode === 'partial';
+  const threadCount = Number(mode === 'thread-only' || mode === 'thread-after-edit');
   const reader = await registerAndLogin(`${scenario}_reader`);
   const writer = await registerAndLogin(`${scenario}_writer`);
   const roomName = `Quay Watch ${browserName} ${RUN}`;
@@ -487,7 +489,7 @@ const readAcrossClients = async (
     if (index === 2) second = newest;
     if (index === 4) fourth = newest;
   }
-  if (mode === 'thread-only') {
+  if (threadCount) {
     await sendRoomMessage(
       HOMESERVER,
       writer.accessToken,
@@ -509,7 +511,6 @@ const readAcrossClients = async (
   const latest = inTimeline(page, 'Watch report 5:');
   const jump = page.getByRole('button', { name: 'Jump to Unread', exact: true });
   const mark = page.getByRole('button', { name: 'Mark as Read', exact: true });
-  const threadCount = mode === 'thread-only' ? 1 : 0;
   try {
     await shortenSyncPolls(page);
     await loginWithPassword(page, {
@@ -610,6 +611,16 @@ const readAcrossClients = async (
       return;
     }
 
+    if (mode === 'thread-after-edit') {
+      await sendMessageEdit(
+        HOMESERVER,
+        writer.accessToken,
+        roomId,
+        newest,
+        'Watch report 5: the log was corrected.'
+      );
+      await expect(inTimeline(page, 'the log was corrected.')).toBeAttached();
+    }
     const beforeClear = await firstUnread.boundingBox();
     if (!beforeClear) throw new Error('Expected the first unread row to be visible');
     await Promise.all([
@@ -623,10 +634,10 @@ const readAcrossClients = async (
     const afterClear = await firstUnread.boundingBox();
     if (!afterClear) throw new Error('The external receipt moved the first unread row out of view');
     expect(Math.abs(afterClear.y - beforeClear.y)).toBeLessThanOrEqual(2);
-    if (mode === 'thread-only') await blurWindow(page);
+    if (threadCount) await blurWindow(page);
     await backToBottom(page);
     await expect(latest).toBeInViewport();
-    if (mode === 'thread-only') {
+    if (threadCount) {
       await expect.poll(() => unreadLineInView(page)).toBe(false);
       await expect(jump).toBeVisible();
       await expect(mark).toBeVisible();
@@ -905,6 +916,10 @@ test.describe('a room with an unloaded read marker', () => {
   for (const { mode, title } of [
     { mode: 'visible', title: 'a visible old divider does not hide Jump to Unread' },
     { mode: 'thread-only', title: 'Jump to Unread keeps the divider when only threads are unread' },
+    {
+      mode: 'thread-after-edit',
+      title: 'an invisible edit cannot replace the usable unread divider',
+    },
   ] as const) {
     test(`${title} (Chromium)`, async ({ page }) => readAcrossClients(page, 'chromium', mode));
     test(`${title} (WebKit)`, async () =>

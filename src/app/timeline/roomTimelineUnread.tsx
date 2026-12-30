@@ -8,9 +8,9 @@ import {
   type SetStateAction,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { RoomEvent, type MatrixClient, type Room } from 'matrix-js-sdk';
+import { RoomEvent, type MatrixClient, type MatrixEvent, type Room } from 'matrix-js-sdk';
 import { Icons } from 'folds';
-import { getRoomUnreadInfo } from '../event-store/timeline/timelinePagination';
+import { getLiveTimeline, getRoomUnreadInfo } from '../event-store/timeline/timelinePagination';
 import { getRoomUnreadAction, roomToUnreadAtom } from '../matrix/state/roomToUnread';
 import { useRoomUnread } from '../matrix/state/useUnread';
 import { useRoomIgnoredThreads } from '../preferences/roamingIgnoredThreads';
@@ -37,15 +37,34 @@ export const useRoomUnreadInfo = (
     skip ? undefined : getRoomUnreadInfo(room, true)
   );
 
-/** A detached marker may still have unread history with a zero badge. */
+/** Select a main-room jump without replacing the divider with an unusable boundary. */
 export const getRoomTimelineUnreadDestination = (
   room: Room,
   unreadInfo: RoomUnread,
-  roomUnread: boolean
+  roomUnread: boolean,
+  isEligibleRow: (event: MatrixEvent) => boolean
 ): RoomUnread => {
   if (!unreadInfo || (!roomUnread && unreadInfo.inLiveTimeline)) return undefined;
-  // If the main timeline caught up but threads are unread, keep the existing divider as the target.
-  return getRoomUnreadInfo(room) ?? (roomUnread ? unreadInfo : undefined);
+  const current = getRoomUnreadInfo(room);
+  if (current) {
+    const { readUptoEventId } = current;
+    if (current.inLiveTimeline) {
+      const events = getLiveTimeline(room).getEvents();
+      const index = events.findIndex((event) => event.getId() === readUptoEventId);
+      if (events.slice(index + 1).some(isEligibleRow)) return current;
+    } else {
+      // An unthreaded receipt can point into a thread. A different unloaded marker must be
+      // known to be in the main timeline, but the retained marker can still be fetched.
+      const receipt = room.getReadReceiptForUserId?.(room.myUserId);
+      if (
+        readUptoEventId === unreadInfo.readUptoEventId ||
+        room.getUnfilteredTimelineSet().findEventById(readUptoEventId) ||
+        (receipt?.eventId === readUptoEventId && receipt.data.thread_id === 'main')
+      )
+        return current;
+    }
+  }
+  return roomUnread ? unreadInfo : undefined;
 };
 
 /** The current Jump to Unread target, independent of the divider kept in the reader's view. */
@@ -53,14 +72,15 @@ export const useRoomTimelineUnreadDestination = (
   mx: MatrixClient,
   room: Room,
   unreadInfo: RoomUnread,
-  showsIgnoredThreads: boolean
+  showsIgnoredThreads: boolean,
+  isEligibleRow: (event: MatrixEvent) => boolean
 ): RoomUnread => {
   const badgeUnread = !!useRoomUnread(room.roomId, roomToUnreadAtom);
   const ignoredThreads = useRoomIgnoredThreads(room.roomId);
   // The badge can be clear while the view still renders unread replies from ignored threads.
   const checkRaw =
     !badgeUnread &&
-    !!unreadInfo?.inLiveTimeline &&
+    !!unreadInfo &&
     showsIgnoredThreads &&
     Object.keys(ignoredThreads).length > 0 &&
     typeof room.getLiveTimeline === 'function';
@@ -87,7 +107,7 @@ export const useRoomTimelineUnreadDestination = (
     let destination: RoomUnread;
     return () => {
       const roomUnread = badgeUnread || (checkRaw && getRoomUnreadAction(mx, room).type === 'PUT');
-      const next = getRoomTimelineUnreadDestination(room, unreadInfo, roomUnread);
+      const next = getRoomTimelineUnreadDestination(room, unreadInfo, roomUnread, isEligibleRow);
       if (
         destination?.readUptoEventId !== next?.readUptoEventId ||
         destination?.inLiveTimeline !== next?.inLiveTimeline ||
@@ -97,7 +117,7 @@ export const useRoomTimelineUnreadDestination = (
       }
       return destination;
     };
-  }, [badgeUnread, checkRaw, mx, room, unreadInfo]);
+  }, [badgeUnread, checkRaw, isEligibleRow, mx, room, unreadInfo]);
   return useSyncExternalStore(subscribe, getSnapshot);
 };
 
