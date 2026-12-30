@@ -117,7 +117,7 @@ import { InlineCanvasOwners } from '../messages/canvas/InlineCanvasFrame';
 import type { useTimelineMessageFeature } from './message-rendering/useTimelineMessageFeature';
 import type { TimelineMessageData } from './message-rendering/types';
 import type { ThreadRecord } from '../event-store/threads/types';
-import type { RoomUnreadInfo, Timeline } from '../event-store/timeline/timelinePagination';
+import type { Timeline } from '../event-store/timeline/timelinePagination';
 import { ChronologicalRoom } from '../messages/layout/chronologicalRoom';
 import { ChronologicalRows, VirtualGeometry } from './RoomTimeline.css';
 import classNames from 'classnames';
@@ -495,9 +495,6 @@ export const useTimelineNavReceipts = (
     clearReaderChoice?: () => void;
     eventId?: string;
     setTimeline?: Dispatch<SetStateAction<Timeline>>;
-    setUnreadInfo?: Dispatch<SetStateAction<RoomUnreadInfo | undefined>>;
-    unreadDestination?: RoomUnreadInfo;
-    scrollToUnreadRow?: (markerId: string) => boolean;
   }
 ) => {
   const {
@@ -514,9 +511,7 @@ export const useTimelineNavReceipts = (
     setAtBottom: opts.setAtBottom,
     setTimeline: opts.setTimeline,
     threadId: opts.threadId,
-    setUnreadInfo: opts.setUnreadInfo,
-    unreadDestination: opts.unreadDestination,
-    scrollToUnreadRow: opts.scrollToUnreadRow,
+    readUptoEventId: opts.unreadInfo?.readUptoEventId,
   });
   const { widthReflowRef, bottomFollow } = scroll;
   const { clearHoldOffset, clearReaderChoice } = opts;

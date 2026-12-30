@@ -63,7 +63,6 @@ import {
   rowOwnsUnread,
   startsTimelineDay,
   timelineRow,
-  type FoldBreakRow,
   type ThreadAuthorContinuation,
 } from './timelineRowFold';
 import type { ThreadTurnFold, ThreadTurnFoldView } from './threadTurnFolds';
@@ -532,25 +531,22 @@ export function plannedHiddenTimelineRowIds(data: RowHidingData): ReadonlySet<st
   return ids ?? approvalIds;
 }
 
-type RowVisibility = {
-  messageData: RowHidingData &
-    Partial<Pick<TimelineMessageData, 'threadSummaryTimeline' | 'secretRequestTimeline'>>;
-  ignoredUsersSet: ReadonlySet<string>;
-  showHiddenEvents: boolean;
-  isHiddenByPlugin?: (event: MatrixEvent) => boolean;
-  hiddenCanvasIds?: ReadonlySet<string>;
-};
-
-/** Message visibility shared by the rendered rows and unread landing. */
-export const isTimelineRowHidden = (event: MatrixEvent, p: RowVisibility): boolean => {
-  const { messageData, ignoredUsersSet, showHiddenEvents, isHiddenByPlugin = NEVER_HIDDEN } = p;
+/** Message visibility before the caller applies summaries, secret cards, canvases or folds. */
+export const isTimelineRowHidden = (
+  event: MatrixEvent,
+  {
+    messageData,
+    ignoredUsersSet,
+    showHiddenEvents,
+    isHiddenByPlugin = NEVER_HIDDEN,
+  }: {
+    messageData: RowHidingData;
+    ignoredUsersSet: ReadonlySet<string>;
+    showHiddenEvents: boolean;
+    isHiddenByPlugin?: (event: MatrixEvent) => boolean;
+  }
+): boolean => {
   const id = event.getId() ?? '';
-  if (
-    messageData.threadSummaryTimeline?.hiddenEventIds.has(id) ||
-    messageData.secretRequestTimeline?.hiddenEventIds.has(id) ||
-    p.hiddenCanvasIds?.has(id)
-  )
-    return true;
   for (const plan of ROW_HIDING_PLANS) {
     if (messageData[plan]?.hiddenEventIds.has(id) && planCanHideRow(plan, messageData, id))
       return true;
@@ -559,36 +555,6 @@ export const isTimelineRowHidden = (event: MatrixEvent, p: RowVisibility): boole
   if (sender && ignoredUsersSet.has(sender)) return true;
   if (event.isRedacted() && !showHiddenEvents) return true;
   return isHiddenByPlugin(event);
-};
-
-const timelineRowReader = (p: RowVisibility, folds: Parameters<typeof timelineRow>[1]) => {
-  const projection = {
-    ...folds,
-    isMessageHidden: (event: MatrixEvent) => isTimelineRowHidden(event, p),
-  };
-  return (event: MatrixEvent) => timelineRow(event, projection);
-};
-
-const hasRoomUnreadPosition = (
-  event: MatrixEvent,
-  fold: FoldBreakRow | undefined,
-  room: EventTimelineSet['room']
-) => (fold ? fold.unread : !isSilentScheduledEvent(event, room ?? undefined));
-
-/** Find the divider in the projected room rows, including Classic replies and closed folds. */
-export const findRoomUnreadRowIndex = (
-  entries: TimelineEventEntry[],
-  markerIndex: number,
-  room: EventTimelineSet['room'],
-  visibility: RowVisibility,
-  membershipFolds: MembershipFoldView
-): number => {
-  const read = timelineRowReader(visibility, { membershipFolds });
-  return entries.findIndex((entry) => {
-    if (entry.absoluteIndex <= markerIndex) return false;
-    const row = read(entry.event);
-    return rowOwnsUnread(row) && !!hasRoomUnreadPosition(entry.event, row.fold, room);
-  });
 };
 
 type TimelineRowContentProps = {
@@ -842,13 +808,24 @@ export const renderTimelineTiles = (p: {
     turnFolds: turnView,
     membershipFolds: threadId ? p.silentRuns : membershipFolds?.view,
   };
-  const getRow = timelineRowReader(p, projection);
+  const mountedProjection = {
+    ...projection,
+    isMessageHidden: (event: MatrixEvent, id: string) =>
+      messageData.threadSummaryTimeline.hiddenEventIds.has(id) ||
+      messageData.secretRequestTimeline.hiddenEventIds.has(id) ||
+      // Parked or embedded notices do not take part in the mounted author walk.
+      !!p.hiddenCanvasIds?.has(id) ||
+      isTimelineRowHidden(event, p),
+  };
+  const getRow = (event: MatrixEvent) => timelineRow(event, mountedProjection);
   const scheduledPlacement = threadId ? { turnFolds: turnView, getRow } : undefined;
   const getRoomAbsoluteIndex = (index: number): number | undefined => {
     for (let position = (p.windowStart ?? 0) + index; position >= 0; position -= 1) {
       const entry = p.roomRowEntries?.[position];
       if (!entry) break;
-      if (hasRoomUnreadPosition(entry.event, getRow(entry.event).fold, timelineSet.room))
+      const { fold } = timelineRow(entry.event, projection);
+      // An audit skipped by folding can still have a loaded entry.
+      if (fold ? fold.unread : !isSilentScheduledEvent(entry.event, timelineSet.room ?? undefined))
         return entry.absoluteIndex;
       // Only the seed above the room window looks past rows without an unread position.
       if (index >= 0) break;

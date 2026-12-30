@@ -9,11 +9,7 @@ import {
 import type { Room } from 'matrix-js-sdk';
 import type { NavigateRoomThreadOptions } from '../navigation/threadNavigation';
 import type { NavigateOptions } from 'react-router-dom';
-import {
-  getInitialTimeline,
-  type RoomUnreadInfo,
-  type Timeline,
-} from '../event-store/timeline/timelinePagination';
+import { getInitialTimeline, type Timeline } from '../event-store/timeline/timelinePagination';
 import { useLatestRef } from '../lib/hooks/useLatestRef';
 
 type OpenEventHandler = (
@@ -38,14 +34,13 @@ export type RoomTimelineNavigationControllerOptions = {
   setAtBottom: Dispatch<SetStateAction<boolean>>;
   setTimeline?: Dispatch<SetStateAction<Timeline>>;
   threadId?: string;
-  setUnreadInfo?: Dispatch<SetStateAction<RoomUnreadInfo | undefined>>;
-  unreadDestination?: RoomUnreadInfo;
-  scrollToUnreadRow?: (markerId: string) => boolean;
+  /** Read marker of the room, for Jump to Unread. */
+  readUptoEventId?: string;
 };
 
 /** Jump to Latest, Jump to Unread, and reply-quote navigation for the room or thread timeline. */
 export const useRoomTimelineNavigationController = (o: RoomTimelineNavigationControllerOptions) => {
-  const { handleOpenEvent, scrollToBottomRef, setAtBottom } = o;
+  const { handleOpenEvent, readUptoEventId, scrollToBottomRef, setAtBottom } = o;
   const optsRef = useLatestRef(o);
   const handleJumpToLatest = useCallback((): void => {
     const cur = optsRef.current;
@@ -64,18 +59,11 @@ export const useRoomTimelineNavigationController = (o: RoomTimelineNavigationCon
     setAtBottom(true);
   }, [optsRef, scrollToBottomRef, setAtBottom]);
 
-  /** Keep the reading divider in place until the reader asks for the current unread position. */
+  /** Open the room at the reader's read marker. */
   const handleJumpToUnread = useCallback((): void => {
-    const cur = optsRef.current;
-    const { unreadDestination: marker } = cur;
-    if (cur.threadId || !marker) return;
-    cur.setUnreadInfo?.((previous) =>
-      previous?.readUptoEventId === marker.readUptoEventId ? previous : marker
-    );
-    if (!cur.scrollToUnreadRow?.(marker.readUptoEventId)) {
-      void cur.handleOpenEvent(marker.readUptoEventId, false);
-    }
-  }, [optsRef]);
+    if (!readUptoEventId) return;
+    void handleOpenEvent(readUptoEventId, false);
+  }, [handleOpenEvent, readUptoEventId]);
 
   /** Click on a reply quote: open the quoted event (`data-event-id` on the clicked element). */
   const handleOpenReply = useCallback(

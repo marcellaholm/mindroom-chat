@@ -66,9 +66,10 @@ import {
   useCommitRoomWindow,
 } from './roomTimelinePaginationWindow';
 import {
+  offersJumpToUnread,
   UnreadActions,
   useMarkRoomAsRead,
-  useRoomTimelineUnreadDestination,
+  useRoomTimelineUnread,
   useShownInScrollArea,
 } from './roomTimelineUnread';
 import { loadedRangeOfRows, rowIndexOfLoaded, type RenderedRoomRows } from './membershipFolds';
@@ -82,19 +83,10 @@ import {
 import { useToolCallsShown } from '../messages/toolCallVisibility';
 import { useInlineCanvasPlacement } from '../messages/canvas/inlineCanvasPlacement';
 import { useBodySanitizeOptions } from '../messages/content/useBodySanitizeOptions';
-import {
-  findRoomUnreadRowIndex,
-  isTimelineRowHidden,
-  pasteFileOwnsRow,
-  roomTimelineRowSizing,
-} from './roomTimelineRows';
+import { isTimelineRowHidden, pasteFileOwnsRow, roomTimelineRowSizing } from './roomTimelineRows';
 import { resolveTimelineLayoutMetrics } from './timelineRowEstimate';
 import { useTimelineRowMeasurementResets } from './timelineRowMeasurements';
-import { isRenderableEvent } from '../event-store/timeline/roomTimelineEvents';
-import {
-  getLinkedTimelinesEventAbsoluteIndex,
-  type TimelineRange,
-} from '../event-store/timeline/timelinePagination';
+import type { TimelineRange } from '../event-store/timeline/timelinePagination';
 import { listTopSentinelStyle, TopActions } from './RoomTimelineOverlays';
 import {
   TimelineViewport,
@@ -166,6 +158,12 @@ export function RoomRowsTimeline({
   const isHiddenByThreadIgnore = useCallback(
     (event: MatrixEvent) => isHiddenByThreadIgnoreId(event.getId() ?? ''),
     [isHiddenByThreadIgnoreId]
+  );
+  const roomUnread = useRoomTimelineUnread(
+    mx,
+    room,
+    state.unreadInfo,
+    showThreadRepliesInRoom || isIgnoredFilterActive(threadIndex.effectiveThreadFilterState)
   );
   const viewKey = `${room.roomId}|`;
   const findScopeKey = `${viewKey}|${viewMode}`;
@@ -465,34 +463,6 @@ export function RoomRowsTimeline({
   const isHiddenBeforeFolding = useMemo(
     () => hiddenBeforeAttachmentSendFolding(attachmentSends, isHiddenWithPastes),
     [attachmentSends, isHiddenWithPastes]
-  );
-  const { showHiddenEvents, hideMembershipEvents, hideNickAvatarEvents } = settings;
-  const isEligibleUnreadRow = useCallback(
-    (event: MatrixEvent) =>
-      isRenderableEvent(
-        event,
-        room,
-        undefined,
-        ignoredUsersSet,
-        showHiddenEvents,
-        hideMembershipEvents,
-        hideNickAvatarEvents
-      ) && !isHiddenBeforeFolding(event),
-    [
-      room,
-      ignoredUsersSet,
-      showHiddenEvents,
-      hideMembershipEvents,
-      hideNickAvatarEvents,
-      isHiddenBeforeFolding,
-    ]
-  );
-  const unreadDestination = useRoomTimelineUnreadDestination(
-    mx,
-    room,
-    state.unreadInfo,
-    showThreadRepliesInRoom || isIgnoredFilterActive(threadIndex.effectiveThreadFilterState),
-    isEligibleUnreadRow
   );
   const shelfRows = useMemo(() => {
     void rowDataRevision;
@@ -950,26 +920,6 @@ export function RoomRowsTimeline({
     clearHoldOffset: list.clearHoldOffset,
     eventId,
     setTimeline: state.setTimeline,
-    setUnreadInfo: state.setUnreadInfo,
-    unreadDestination,
-    scrollToUnreadRow: (markerId) => {
-      const markerIndex = getLinkedTimelinesEventAbsoluteIndex(linkedTimelines, markerId);
-      if (markerIndex === undefined) return false;
-      const next = findRoomUnreadRowIndex(
-        roomProjection.entries,
-        markerIndex,
-        room,
-        {
-          hiddenCanvasIds,
-          ignoredUsersSet,
-          showHiddenEvents,
-          isHiddenByPlugin: isHiddenByThreadIgnore,
-          messageData: { approvalTimeline, ...replyPolicy },
-        },
-        membershipFolds.view
-      );
-      return next !== -1 && scrollToItem(next, { behavior: 'smooth', align: 'end' });
-    },
     atBottom: state.atBottom,
     atBottomRef: state.atBottomRef,
     atLiveEndRef,
@@ -1096,8 +1046,7 @@ export function RoomRowsTimeline({
 
   const showJumpToUnread =
     !latestAtTop &&
-    unreadDestination &&
-    (!unreadMarkerShown || state.unreadInfo?.readUptoEventId !== unreadDestination.readUptoEventId);
+    offersJumpToUnread({ unreadInfo: state.unreadInfo, roomUnread, unreadMarkerShown });
   const roomIntro =
     showRoomIntro &&
     (compactCards ? <CompactRoomWithoutThreads room={room} /> : <RoomIntro room={room} />);

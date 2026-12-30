@@ -1,16 +1,15 @@
 import {
   useCallback,
   useEffect,
-  useMemo,
   useState,
   useSyncExternalStore,
   type Dispatch,
   type SetStateAction,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { RoomEvent, type MatrixClient, type MatrixEvent, type Room } from 'matrix-js-sdk';
+import { RoomEvent, type MatrixClient, type Room } from 'matrix-js-sdk';
 import { Icons } from 'folds';
-import { getLiveTimeline, getRoomUnreadInfo } from '../event-store/timeline/timelinePagination';
+import { getRoomUnreadInfo } from '../event-store/timeline/timelinePagination';
 import { getRoomUnreadAction, roomToUnreadAtom } from '../matrix/state/roomToUnread';
 import { useRoomUnread } from '../matrix/state/useUnread';
 import { useRoomIgnoredThreads } from '../preferences/roamingIgnoredThreads';
@@ -37,87 +36,40 @@ export const useRoomUnreadInfo = (
     skip ? undefined : getRoomUnreadInfo(room, true)
   );
 
-/** Select a main-room jump without replacing the divider with an unusable boundary. */
-export const getRoomTimelineUnreadDestination = (
-  room: Room,
-  unreadInfo: RoomUnread,
-  roomUnread: boolean,
-  isEligibleRow: (event: MatrixEvent) => boolean
-): RoomUnread => {
-  if (!unreadInfo || (!roomUnread && unreadInfo.inLiveTimeline)) return undefined;
-  const current = getRoomUnreadInfo(room);
-  if (current) {
-    const { readUptoEventId } = current;
-    if (current.inLiveTimeline) {
-      const events = getLiveTimeline(room).getEvents();
-      const index = events.findIndex((event) => event.getId() === readUptoEventId);
-      if (events.slice(index + 1).some(isEligibleRow)) return current;
-    } else {
-      // An unthreaded receipt can point into a thread. A different unloaded marker must be
-      // known to be in the main timeline, but the retained marker can still be fetched.
-      const receipt = room.getReadReceiptForUserId?.(room.myUserId);
-      if (
-        readUptoEventId === unreadInfo.readUptoEventId ||
-        room.getUnfilteredTimelineSet().findEventById(readUptoEventId) ||
-        (receipt?.eventId === readUptoEventId && receipt.data.thread_id === 'main')
-      )
-        return current;
-    }
-  }
-  return roomUnread ? unreadInfo : undefined;
-};
-
-/** The current Jump to Unread target, independent of the divider kept in the reader's view. */
-export const useRoomTimelineUnreadDestination = (
+/** The badge can be clear while the view still renders unread replies from ignored threads. */
+export const useRoomTimelineUnread = (
   mx: MatrixClient,
   room: Room,
   unreadInfo: RoomUnread,
-  showsIgnoredThreads: boolean,
-  isEligibleRow: (event: MatrixEvent) => boolean
-): RoomUnread => {
+  showsIgnoredThreads: boolean
+): boolean => {
   const badgeUnread = !!useRoomUnread(room.roomId, roomToUnreadAtom);
   const ignoredThreads = useRoomIgnoredThreads(room.roomId);
-  // The badge can be clear while the view still renders unread replies from ignored threads.
+  // A marker outside the live timeline does not need a count check to offer Jump to Unread.
   const checkRaw =
     !badgeUnread &&
-    !!unreadInfo &&
+    !!unreadInfo?.inLiveTimeline &&
     showsIgnoredThreads &&
     Object.keys(ignoredThreads).length > 0 &&
     typeof room.getLiveTimeline === 'function';
-  const hasDivider = !!unreadInfo;
   const subscribe = useCallback(
     (refresh: () => void) => {
-      if (!hasDivider) return () => undefined;
+      if (!checkRaw) return () => undefined;
       room.on?.(RoomEvent.Receipt, refresh);
-      if (checkRaw) {
-        room.on?.(RoomEvent.UnreadNotifications, refresh);
-        room.on?.(RoomEvent.Timeline, refresh);
-      }
+      room.on?.(RoomEvent.UnreadNotifications, refresh);
+      room.on?.(RoomEvent.Timeline, refresh);
       return () => {
         room.removeListener?.(RoomEvent.Receipt, refresh);
-        if (checkRaw) {
-          room.removeListener?.(RoomEvent.UnreadNotifications, refresh);
-          room.removeListener?.(RoomEvent.Timeline, refresh);
-        }
+        room.removeListener?.(RoomEvent.UnreadNotifications, refresh);
+        room.removeListener?.(RoomEvent.Timeline, refresh);
       };
     },
-    [checkRaw, hasDivider, room]
+    [checkRaw, room]
   );
-  const getSnapshot = useMemo(() => {
-    let destination: RoomUnread;
-    return () => {
-      const roomUnread = badgeUnread || (checkRaw && getRoomUnreadAction(mx, room).type === 'PUT');
-      const next = getRoomTimelineUnreadDestination(room, unreadInfo, roomUnread, isEligibleRow);
-      if (
-        destination?.readUptoEventId !== next?.readUptoEventId ||
-        destination?.inLiveTimeline !== next?.inLiveTimeline ||
-        destination?.scrollTo !== next?.scrollTo
-      ) {
-        destination = next;
-      }
-      return destination;
-    };
-  }, [badgeUnread, checkRaw, isEligibleRow, mx, room, unreadInfo]);
+  const getSnapshot = useCallback(
+    () => badgeUnread || (checkRaw && getRoomUnreadAction(mx, room).type === 'PUT'),
+    [badgeUnread, checkRaw, mx, room]
+  );
   return useSyncExternalStore(subscribe, getSnapshot);
 };
 
@@ -141,6 +93,27 @@ export const useShownInScrollArea = (element: Element | null, area: Element | nu
   }, [element, area]);
   return shown;
 };
+
+/**
+ * Jump to Unread is offered in the room (not a thread) while it has a marker, the marker is older
+ * than the live rows or the room still counts as unread, and the "New messages" line it jumps to
+ * is out of view.
+ */
+export const offersJumpToUnread = ({
+  threadId,
+  unreadInfo,
+  roomUnread,
+  unreadMarkerShown,
+}: {
+  threadId?: string;
+  unreadInfo: RoomUnread;
+  roomUnread: boolean;
+  unreadMarkerShown: boolean;
+}): boolean =>
+  !threadId &&
+  !!unreadInfo?.readUptoEventId &&
+  (!unreadInfo.inLiveTimeline || roomUnread) &&
+  !unreadMarkerShown;
 
 /**
  * Mark as Read sends the receipt; in the room nothing is unread afterwards, so the line and the
