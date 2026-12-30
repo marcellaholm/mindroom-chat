@@ -236,12 +236,12 @@ afterEach(() => {
   localStorage.clear();
 });
 
-it.each([false, true])(
-  'groups only quiet side questions with a displayed parent (columns: %s)',
-  (columns) => {
-    const question = '$side-question';
-    const root = new MatrixEvent({
-      event_id: question,
+const sideQuestion = '$side-question';
+const seedSideQuestion = () => {
+  roots.set(
+    sideQuestion,
+    new MatrixEvent({
+      event_id: sideQuestion,
       room_id: ROOM_ID,
       type: EventType.RoomMessage,
       sender: ME,
@@ -250,22 +250,68 @@ it.each([false, true])(
         body: 'Use cedar?',
         ...threadForkContent({ threadId: '$a', eventId: '$a', kind: 'side' }),
       },
-    });
-    roots.set(question, root);
-    onTestFinished(() => {
-      roots.delete(question);
-    });
+    })
+  );
+  onTestFinished(() => {
+    roots.delete(sideQuestion);
+  });
+};
+const recordsFor = (ids: string[]) =>
+  new Map(
+    ids.map((threadRootId) => [
+      threadRootId,
+      makeSpaceThreadEntry({ roomId: ROOM_ID, threadRootId }).threadRecord,
+    ])
+  );
+
+it('keeps a pinned side question in the pinned tier but groups under a pinned parent', () => {
+  seedSideQuestion();
+  const ids = ['$a', sideQuestion];
+  const records = recordsFor(ids);
+  const draw = () => view(ids, false, room, undefined, false, false, records);
+  const { container, rerender } = render(draw());
+  state.pinned = ['$a'];
+  rerender(draw());
+  expect(screen.getByRole('button', { name: 'threadFork.sideQuestionCount' })).toBeTruthy();
+  state.pinned = [sideQuestion];
+  rerender(draw());
+  expect(
+    container.querySelector(`[data-pinned-threads] [data-thread-root-id="${sideQuestion}"]`)
+  ).not.toBeNull();
+  expect(screen.queryByRole('button', { name: 'threadFork.sideQuestionCount' })).toBeNull();
+});
+
+it.each([false, true])(
+  'counts only ungrouped cards in an open section (columns: %s)',
+  (columns) => {
+    seedSideQuestion();
+    const ids = ['$a', sideQuestion, '$done'];
+    state.sections = [
+      { id: 'needsYou', rootIds: [sideQuestion] },
+      { id: 'working', rootIds: ['$a'] },
+      { id: 'done', rootIds: ['$done'] },
+    ];
+    const { container } = render(view(ids, true, room, undefined, columns, false, recordsFor(ids)));
+    const section = (id: string) =>
+      container.querySelector(`[data-compact-${columns ? 'column' : 'section'}="${id}"]`);
+    expect(section('needsYou')?.querySelector('[data-workflow-count]')?.textContent).toBe('0');
+    expect(section('needsYou')?.contains(screen.getByText('threadNav.emptyNeedsYou'))).toBe(true);
+    expect(section('done')?.querySelector('[data-workflow-count]')?.textContent).toBe('1');
+    expect(container.querySelector('[data-thread-root-id="$done"]')).toBeNull();
+  }
+);
+
+it.each([false, true])(
+  'groups only quiet side questions with a displayed parent (columns: %s)',
+  (columns) => {
+    const question = sideQuestion;
+    seedSideQuestion();
     const draw = (
       parent: 'shown' | 'folded' | 'filtered' | 'resolved',
       status: Partial<ThreadRecord['status']> = {}
     ) => {
       const ids = parent === 'filtered' ? [question, '$job'] : ['$a', question, '$job'];
-      const entries = ids.map((threadRootId) =>
-        makeSpaceThreadEntry({ roomId: ROOM_ID, threadRootId })
-      );
-      const records = new Map(
-        entries.map(({ threadRootId, threadRecord }) => [threadRootId, threadRecord])
-      );
+      const records = recordsFor(ids);
       Object.assign(records.get(question)!.status, status);
       if (parent === 'resolved') records.get('$a')!.status.isResolved = true;
       state.sections = [

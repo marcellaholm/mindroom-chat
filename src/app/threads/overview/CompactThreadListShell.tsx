@@ -64,7 +64,8 @@ type CardInteraction = {
 function useCompactSideQuestions(
   room: Room | undefined,
   rows: readonly string[],
-  getRecord: (id: string) => ThreadRecord | undefined
+  getRecord: (id: string) => ThreadRecord | undefined,
+  pins: ReadonlySet<string>
 ) {
   const candidates = useMemo(() => {
     const forks = new Map<string, ThreadFork & { parentId: string }>();
@@ -75,6 +76,7 @@ function useCompactSideQuestions(
       const status = getRecord(id)?.status;
       if (
         !status ||
+        pins.has(id) ||
         status.isUnread ||
         status.isStreaming ||
         status.hasBackgroundJob ||
@@ -93,7 +95,7 @@ function useCompactSideQuestions(
       }
     }
     return forks;
-  }, [getRecord, room, rows]);
+  }, [getRecord, pins, room, rows]);
   const ids = useMemo(() => [...candidates.keys()], [candidates]);
   const waiting = useWaitingThreadIds(room, room?.client, room?.myUserId, ids);
   return useMemo(() => {
@@ -439,13 +441,13 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
     ? t(props.emptyNeedsYouFiltered ? 'threadNav.emptyNeedsYouFiltered' : 'threadNav.emptyNeedsYou')
     : undefined;
   // Group only once the room's filters, limits, held order and folds choose the visible rows.
-  const { groups, keep } = useCompactSideQuestions(room, shownRows, props.getRecord);
-  const [visibleRows, layoutSections, layoutTiers] = useMemo(() => {
-    if (!groups.size) return [shownRows, heldSections, tiers] as const;
+  const { groups, keep } = useCompactSideQuestions(room, shownRows, props.getRecord, pins);
+  const [visibleRows, layoutSections, layoutTiers, countSections] = useMemo(() => {
+    if (!groups.size) return [shownRows, heldSections, tiers, sections] as const;
     const filter = <T extends { rootIds: readonly string[] }>(sections?: readonly T[]) =>
       sections?.map((section) => ({ ...section, rootIds: section.rootIds.filter(keep) }));
-    return [shownRows.filter(keep), filter(heldSections), filter(tiers)] as const;
-  }, [groups, heldSections, keep, shownRows, tiers]);
+    return [shownRows.filter(keep), filter(heldSections), filter(tiers), filter(sections)] as const;
+  }, [groups, heldSections, keep, sections, shownRows, tiers]);
   const flatGroups = useCallback(
     (now: number | undefined, stale?: CompactStaleBoundary) =>
       layoutTiers
@@ -471,7 +473,7 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
       timeBands: props.timeBands,
       staleCleanup,
       needsYouActivityTs: columnNeedsYouActivityTs ?? liveNeedsYouActivityTs,
-      countSections: sections,
+      countSections,
       layoutSections,
       columnsShown,
       folded,

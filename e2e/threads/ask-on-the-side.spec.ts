@@ -23,6 +23,7 @@ import {
   sendRoomMessage,
   sendStateEvent,
 } from '../helpers/matrix';
+import { openRoomPins, roomMoreOptions } from '../helpers/roomMenu';
 import { setRoomCompact } from '../helpers/roomViewSwitch';
 
 const password = 'side-chat-test-password';
@@ -164,7 +165,7 @@ async function dragToSelectReply(page: Page, reply: Locator, endIn?: string) {
 
 test('asks in the main column and returns to the parent', async ({ page }) => {
   test.setTimeout(240_000);
-  const { rootId, replyId, agentMessage } = await setup(page);
+  const { owner, roomId, rootId, replyId, agentMessage } = await setup(page);
   await composer(parent(page)).fill('Keep this parent draft');
   await expect(action(page)).toHaveCount(0);
   const streaming = body(parent(page), replyId);
@@ -252,6 +253,41 @@ test('asks in the main column and returns to the parent', async ({ page }) => {
   const answer = 'Use a bird’s nest fern.';
   const answerId = await agentMessage(replyTo(forkId, answer));
   await expect(body(parent(page), answerId)).toHaveText(answer);
+  let latest = answerId;
+  for (let index = 1; index <= 32; index += 1)
+    latest = await agentMessage(
+      replyTo(forkId, `Greenhouse note ${index}\nCheck light and water.`)
+    );
+  const newest = body(parent(page), latest);
+  await expect(newest).toBeInViewport();
+  const current = page.url();
+  const opensAt = (id: string) => (url: URL) =>
+    decodeURIComponent(url.pathname).endsWith(`/${id}`) &&
+    url.searchParams.get('threadId') === forkId;
+  await sendStateEvent(homeserver, owner.accessToken, roomId, 'm.room.pinned_events', '', {
+    pinned: [answerId],
+  });
+  await openRoomPins(page);
+  await page
+    .getByRole('dialog', { name: 'Pinned Messages', exact: true })
+    .getByText(answer)
+    .click();
+  await expect(page).toHaveURL(opensAt(answerId));
+  await page.goBack();
+  await expect(page).toHaveURL(current);
+
+  await roomMoreOptions(page).click();
+  await page.getByRole('menuitem', { name: 'Jump to Time', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Jump to Time', exact: true });
+  await dialog.getByRole('button', { name: 'Beginning', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Open Timeline', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page).toHaveURL(opensAt(forkId));
+  await expect(body(parent(page), forkId)).toBeInViewport();
+  await expect(newest).not.toBeInViewport();
+  await parent(page).getByRole('button', { name: 'Jump to Latest', exact: true }).click();
+  await expect(page).toHaveURL(current);
+  await expect(newest).toBeInViewport();
   await parent(page).getByRole('button', { name: 'Back', exact: true }).click();
   await expect(body(parent(page), replyId)).toHaveText(later);
   await expect(composer(parent(page))).toHaveText('Keep this parent draft');
@@ -551,7 +587,6 @@ for (const [locale, zoom, lessLabel, fullLabel, askLabel, jumpLabel] of [
         bounds(less),
         bounds(jump),
       ]);
-      console.log(`sticky ${locale} ${zoom}%`, { ask: askBox, less: lessBox, jump: jumpBox });
       expect(jumpBox.left).toBeGreaterThan(270);
       expect(lessBox).toEqual(initial);
       const left = Math.max(askBox.left, lessBox.left);
@@ -605,13 +640,7 @@ test.describe('in a landscape keyboard pane', () => {
     await expect(ask).toBeVisible();
     await page.evaluate(() => window.__setKeyboardViewport?.(98, 0, 'resize'));
     await expect.poll(async () => (await bounds(area)).height).toBe(98);
-    const [pane, box, editor, banner] = await Promise.all([
-      bounds(area),
-      bounds(ask),
-      bounds(composer(thread)),
-      bounds(thread.locator('[data-thread-header-banner]')),
-    ]);
-    console.log('keyboard', { pane, ask: box, editor, banner });
+    const [pane, box] = await Promise.all([bounds(area), bounds(ask)]);
     const touchReach = Math.max(0, (44 - box.height) / 2);
     expect(box.top - touchReach, 'Ask starts inside the keyboard pane').toBeGreaterThanOrEqual(
       pane.top
@@ -678,7 +707,6 @@ test('lets expanded jobs take a hit through the Ask lane', async ({ page }) => {
   const [box, bar] = await Promise.all([bounds(ask), bounds(jobs)]);
   const x = box.left + box.width / 2;
   const y = box.top + box.height / 2;
-  console.log('jobs stacking', { ask: box, bar });
   expect(y).toBeGreaterThan(bar.top);
   expect(y).toBeLessThan(bar.bottom);
   expect(
