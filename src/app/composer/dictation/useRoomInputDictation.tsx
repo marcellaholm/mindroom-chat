@@ -923,7 +923,11 @@ export const useRoomInputDictation = ({
     : t('composer.dictation.label');
   const shortcut = temporarilyUnavailable ? undefined : ('dictate' as const);
   let transcriptionLocation: string | undefined;
-  if (provider && !temporarilyUnavailable) {
+  if (
+    provider &&
+    !temporarilyUnavailable &&
+    (!displaySession || matchesDictationTarget(displaySession.getTarget(), provider.target))
+  ) {
     if (mode === 'native-ios') transcriptionLocation = t('composer.dictation.onDevice');
     if (mode === 'server') transcriptionLocation = t('composer.dictation.onServer');
   }
@@ -976,11 +980,7 @@ export const useRoomInputDictation = ({
         {showLiveCapsule && (
           <ConnectedDictationCapsule
             displaySession={displaySession}
-            transcriptionLocation={
-              provider && matchesDictationTarget(displaySession?.getTarget(), provider.target)
-                ? transcriptionLocation
-                : undefined
-            }
+            transcriptionLocation={displaySession ? transcriptionLocation : undefined}
             voiceFallbackError={voiceFallbackError}
             localNotice={localNotice}
             showingLive={showingLive}

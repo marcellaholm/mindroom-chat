@@ -1998,6 +1998,7 @@
             "messageLayout",
             "messageSpacing",
             "enterForNewline",
+            "voiceInputButtons",
             "voiceHoldShortcut",
             "iosMicrophonePriority",
             "markdown",
@@ -3291,6 +3292,7 @@
           "description": "Focus a specific setting.",
           "enum": [
             "enterForNewline",
+            "voiceInputButtons",
             "voiceHoldShortcut",
             "iosMicrophonePriority",
             "markdown",
@@ -3956,6 +3958,51 @@
       "target_destination": "settings/chats",
       "title": "Ctrl+Shift+Space records voice messages",
       "url": "mindroom://ui/settings/chats?setting=voiceHoldShortcut"
+    },
+    {
+      "aliases": [],
+      "auto_openable": true,
+      "availability": {
+        "platforms": [
+          "web",
+          "desktop",
+          "ios",
+          "android"
+        ],
+        "requires": []
+      },
+      "description": "Choose which voice buttons appear in the composer. Keyboard shortcuts still work.",
+      "fixed_params": {
+        "setting": "voiceInputButtons"
+      },
+      "id": "settings/chats?setting=voiceInputButtons",
+      "keywords": [
+        "buttons",
+        "chats",
+        "composer",
+        "dictation",
+        "input",
+        "message",
+        "mic",
+        "microphone",
+        "settings",
+        "voice"
+      ],
+      "kind": "setting",
+      "params": [
+        {
+          "description": "Focus a specific setting.",
+          "enum": [
+            "voiceInputButtons"
+          ],
+          "name": "setting",
+          "required": false
+        }
+      ],
+      "scope": "global",
+      "target_destination": "settings/chats",
+      "title": "Voice input buttons",
+      "url": "mindroom://ui/settings/chats?setting=voiceInputButtons"
     },
     {
       "aliases": [
@@ -8497,6 +8544,27 @@
       ],
       "links": [],
       "question": "How do I start a voice call?"
+    },
+    {
+      "answer": "Go to Settings → Chats → “Voice input buttons”. Open the choice menu and pick “Both”, “Voice messages only”, “Dictation only”, or “Neither”. This changes the buttons shown for your account, not the shortcuts or where dictation is transcribed.",
+      "group": "messages",
+      "id": "voice-input-buttons",
+      "keywords": [
+        "microphone",
+        "dictation",
+        "record",
+        "hide voice buttons"
+      ],
+      "links": [
+        {
+          "destination": "settings/chats",
+          "params": {
+            "setting": "voiceInputButtons"
+          },
+          "title": "Voice input buttons"
+        }
+      ],
+      "question": "How do I choose which voice input buttons appear?"
     },
     {
       "answer": "In a room or thread, use the microphone labeled “Record voice message”, or look for it under the composer’s plus menu (“More actions”). Allow microphone access if prompted, then use “Send message” to send the recording.",
