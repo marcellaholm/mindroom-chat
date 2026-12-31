@@ -64,7 +64,7 @@ import {
   getCompactRoomSectionsAtom,
 } from '../overview/compactRoomSections';
 import * as compactColumnsAvailable from '../overview/useCompactColumnsAvailable';
-import { stubColumnLayout } from '../overview/compactBlocks.test.shared';
+import { stubColumnLayout, stubCompactLayout } from '../overview/compactBlocks.test.shared';
 import { displayThreadReplyCount } from '../threadBadgeViewModel';
 import {
   clearRoomThreadFiltersStore,
@@ -126,6 +126,7 @@ import { hasLoadedEveryThreadReply } from '../../event-store/threads/threadUtils
 import { DAY_MS } from '../../event-store/threads/threadTimeFilter';
 import { loadRoomThreads, roomThreadListIsListed } from '../../event-store/threads/roomThreadList';
 import type { ScrollAnchorMemory, ScrollAnchorSnapshot } from '../../ui/scrollAnchorMemory';
+import { ROOM_OVERVIEW_HEIGHT } from '../../ui/styles/threadHeaderInset';
 import {
   applyCrossRoomThreadIndexBatch,
   crossRoomThreadIndexAtom,
@@ -6929,6 +6930,107 @@ const stubResizeObserver = () =>
       disconnect() {}
     }
   );
+
+it.each(['all', 'space'] as const)(
+  'seeds both insets before measuring a warm %s return',
+  async (kind) => {
+    const { room, space, store, wrapper } = coldVisit();
+    const live = liveBench(room, '$bench', 'Orchard bench', Date.now());
+    store.set(crossRoomThreadIndexAtom, (snapshot) => ({
+      ...snapshot,
+      entries: new Map([[live.key, live]]),
+    }));
+    const scope = kind === 'all' ? ALL_THREADS_SCOPE : { kind, space };
+    const page = <AllThreadsView scope={scope} />;
+    const listAttr = 'data-space-threads-list';
+    const listLayout = stubCompactLayout({ viewAttr: listAttr });
+    const footer = '--room-footer-height';
+    const readInsets = (owner: HTMLElement | null) =>
+      [ROOM_OVERVIEW_HEIGHT, footer].map((property) => owner?.style.getPropertyValue(property));
+    const writes = vi.spyOn(CSSStyleDeclaration.prototype, 'setProperty');
+    let area: HTMLElement | null = null;
+    let heights: [number, number] = [44, 72];
+    type Insets = ReturnType<typeof readInsets>;
+    let firstReads: Partial<Record<'toolbar' | 'dock' | 'list', Insets>> = {};
+    let atListDeparture: Insets | undefined;
+    let departing = false;
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (
+      this: HTMLElement
+    ) {
+      if (this.hasAttribute('data-space-composer')) {
+        firstReads.dock ??= readInsets(this.parentElement);
+        return heights[1];
+      }
+      if (!this.querySelector(':scope > [data-room-thread-overview]')) return 0;
+      area = this.parentElement;
+      if (!firstReads.toolbar) {
+        firstReads.toolbar = readInsets(area);
+        writes.mockClear();
+      }
+      return heights[0];
+    });
+    const rect = vi.mocked(HTMLElement.prototype.getBoundingClientRect).getMockImplementation()!;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement
+    ) {
+      if (this.hasAttribute(listAttr)) {
+        firstReads.list ??= readInsets(this.parentElement?.parentElement ?? null);
+      }
+      if (departing && this.hasAttribute('data-scroll-anchor')) {
+        atListDeparture ??= readInsets(area);
+      }
+      return rect.call(this);
+    });
+
+    const view = render(page, { wrapper });
+    const renderFresh = (next = page) => {
+      firstReads = {};
+      view.rerender(next);
+    };
+    expect(firstReads.toolbar).toEqual(['', '']);
+    expect(firstReads.dock).toEqual(['44px', '']);
+    expect(firstReads.list).toEqual(['44px', '72px']);
+    await screen.findByText('Orchard bench');
+
+    heights = [56, 92];
+    act(listLayout.resize);
+    expect(readInsets(area)).toEqual(['56px', '92px']);
+    const list = () => view.container.querySelector<HTMLElement>(`[${listAttr}]`)!;
+    list().scrollTop = 35;
+    departing = true;
+    view.rerender(null);
+    departing = false;
+    renderFresh();
+    expect(firstReads.toolbar).toEqual(['56px', '92px']);
+    expect(atListDeparture).toEqual(['56px', '92px']);
+    expect(firstReads.list).toEqual(['56px', '92px']);
+    const insetWrites = writes.mock.calls.filter((_, i) => writes.mock.contexts[i] === area?.style);
+    expect(insetWrites).toEqual([]);
+    await waitFor(() => expect(list().scrollTop).toBe(35));
+
+    heights = [60, 100];
+    act(listLayout.resize);
+    view.rerender(<AllThreadsView scope={scope} />);
+    expect(readInsets(area)).toEqual(['60px', '100px']);
+    const roomIds = store.get(allRoomsAtom);
+    act(() => store.set(allRoomsAtom, { type: 'INITIALIZE', rooms: [] }));
+    expect(readInsets(area)).toEqual(['', '']);
+    act(() => store.set(allRoomsAtom, { type: 'INITIALIZE', rooms: roomIds }));
+    expect(readInsets(area)).toEqual(['60px', '100px']);
+
+    view.rerender(null);
+    heights = [64, 108];
+    renderFresh();
+    expect(firstReads.toolbar).toEqual(['60px', '100px']);
+    expect(firstReads.dock).toEqual(['64px', '100px']);
+    expect(firstReads.list).toEqual(['64px', '108px']);
+    renderFresh(
+      <AllThreadsView scope={kind === 'space' ? ALL_THREADS_SCOPE : { kind: 'space', space }} />
+    );
+    expect(firstReads.toolbar).toEqual(['', '']);
+    expect(firstReads.list).toEqual(['64px', '108px']);
+  }
+);
 
 it.each(['list', 'group', 'columns'] as const)(
   'offers live Space %s cards on cold entry and immediate Back without partial counts',
