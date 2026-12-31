@@ -343,6 +343,7 @@ describe('useToolbarClearance', () => {
 
   it.each([
     ['file actions', 'data-file-actions', ''],
+    ['code block actions', 'data-code-block-actions', ''],
     ['a failed diagram disclosure', 'data-code-block-actions', 'disclosure'],
   ])('leaves %s clear when the header leaves no room to move the toolbar', (_name, attr, value) => {
     const onClearance = vi.fn();

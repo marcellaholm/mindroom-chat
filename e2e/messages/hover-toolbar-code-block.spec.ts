@@ -139,6 +139,22 @@ test('the hover toolbar keeps off the code block buttons of a row without a send
     'm.relates_to': inThread,
   });
   const codeId = await send(helper.accessToken, { ...codeMessage, 'm.relates_to': inThread });
+  // Keep the tall block's fold button away from the short block's toolbar.
+  await send(helper.accessToken, {
+    msgtype: 'm.text',
+    body: 'One more example:\nThis one fits on a single line.\nHere it is:',
+    'm.relates_to': inThread,
+  });
+  // The one-line block is wide enough for its buttons to reach the pill.
+  const source =
+    'const plan = scheduleOrbit({ phase: workshop.rehearsal, equipment: supplies.telescope });';
+  const shortCodeId = await send(helper.accessToken, {
+    msgtype: 'm.text',
+    body: `\`\`\`js\n${source}\n\`\`\``,
+    format: 'org.matrix.custom.html',
+    formatted_body: `<pre><code class="language-javascript">${source}\n</code></pre>`,
+    'm.relates_to': inThread,
+  });
   await send(token, { msgtype: 'm.text', body: 'Can you diagram it?', 'm.relates_to': inThread });
   const diagramId = await send(helper.accessToken, { ...brokenDiagram, 'm.relates_to': inThread });
   // Enough after it for the timeline to scroll the row up under the header.
@@ -148,6 +164,10 @@ test('the hover toolbar keeps off the code block buttons of a row without a send
 
   await signIn(page, username);
   await page.goto(`/home/${encodeURIComponent(roomId)}/?threadId=${encodeURIComponent(rootId)}`);
+  // The completed turn initially shows only the last reply.
+  await page.getByRole('button', { name: '3 earlier messages', exact: true }).click({
+    timeout: 60_000,
+  });
 
   const row = page.locator(`[data-message-id="${codeId}"]`).first();
   const block = row.locator('pre');
@@ -263,6 +283,28 @@ test('the hover toolbar keeps off the code block buttons of a row without a send
   expect(hitBody).toBe(true);
   expect(end.top).toBeLessThan(start!.pill - 1);
   expect(end.bottom).toBeLessThanOrEqual(rowBottom + 1);
+
+  const shortRow = page.locator(`[data-message-id="${shortCodeId}"]`).first();
+  const shortBlock = shortRow.locator('pre');
+  const wrap = shortBlock.getByRole('button', { name: 'Wrap lines', exact: true });
+  const copy = shortBlock.getByRole('button', { name: 'Copy code', exact: true });
+  const shortToolbar = shortRow.locator('[data-message-toolbar]');
+  await expect(copy).toBeVisible();
+  await expect(shortRow.locator('[data-message-sender-line]')).toHaveCount(0);
+
+  // Check both hover positions before clicking can change focus.
+  await scrollUnderHeader(page, shortRow, -65);
+  await shortBlock.hover({ position: { x: 36, y: 45 } });
+  await expect(shortToolbar).toBeVisible();
+
+  await scrollUnderHeader(page, shortRow, 7);
+  await shortBlock.hover({ position: { x: 36, y: 45 } });
+  await expect(shortToolbar).toHaveCount(1);
+  // The pill can move or hide, but either way the code actions must take a click.
+  await wrap.click({ timeout: 5_000 });
+  await expect(wrap).toHaveAttribute('aria-pressed', 'false');
+  await copy.click({ timeout: 5_000 });
+  await expect(shortBlock.getByRole('button', { name: 'Copied', exact: true })).toBeVisible();
 
   // A closed Mermaid failure leaves no room for the pill below its controls.
   const diagramRow = page.locator(`[data-message-id="${diagramId}"]`).first();
