@@ -1,9 +1,10 @@
-"""Tests of plugin directories in scripts/e2e-slot.sh --preview runs and in scripts/e2e-suite.sh: each runs from a
-throwaway repository that holds the scripts, with stand-ins for Docker, curl and the build."""
+"""Tests of E2E plugin directories and locking with throwaway repos and stand-ins for Docker, curl and the build."""
 
 from __future__ import annotations
 
+import fcntl
 import os
+import select
 import shutil
 import subprocess
 import tempfile
@@ -11,6 +12,7 @@ import unittest
 from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parents[1]
+HAS_FLOCK = shutil.which("flock") is not None
 
 # Stands in for npx: `npx vite build --outDir <dir> ...` makes <dir>, with the plugins it was built with in plugins.
 FAKE_NPX = """#!/bin/sh
@@ -25,11 +27,36 @@ printf '%s\\n' "${MINDROOM_CLIENT_PLUGINS:-}" > "$out/plugins"
 
 # Stands in for e2e-slot.sh in the suite's repository: logs its arguments.
 FAKE_SLOT = """#!/bin/sh
+[ "$2" != preflight ] || exit 0
 printf '%s\\n' "$*" >> "$SLOT_LOG"
 """
 
 # The run's command: writes what it sees, one line each.
 REPORT = 'printf "%s\\n" "$MINDROOM_CLIENT_PLUGINS" "$E2E_PLUGIN_DIRS" "$E2E_SERVER_COMMAND" > "$REPORT"'
+
+
+
+def fake_slot_ports(directory: Path) -> str:
+    """Give the inline port probe private, controllable port state, not the host's listeners."""
+    directory.mkdir()
+    (directory / "sitecustomize.py").write_text("""
+import errno
+import os
+import socket
+import sys
+from pathlib import Path
+
+if sys.argv[0] == "-":
+    class Probe(socket.socket):
+        def connect_ex(self, address):
+            if str(address[1]) == os.environ.get("SLOT_TEST_REAL_PORT"):
+                return super().connect_ex(address)
+            busy = Path(__file__).with_name(f"busy-{address[1]}")
+            return 0 if busy.exists() else errno.ECONNREFUSED
+
+    socket.socket = Probe
+""")
+    return str(directory)
 
 
 class PluginDirTestCase(unittest.TestCase):
@@ -46,11 +73,14 @@ class PluginDirTestCase(unittest.TestCase):
             **{
                 name: value
                 for name, value in os.environ.items()
-                if name not in ("E2E_PLUGIN_DIRS", "MINDROOM_CLIENT_PLUGINS", "PLAYWRIGHT_WEBKIT_EXECUTABLE")
+                if name not in ("E2E_PLUGIN_DIRS", "MINDROOM_CLIENT_PLUGINS", "PLAYWRIGHT_WEBKIT_EXECUTABLE", "E2E_PORT")
             },
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "E2E_SNAPSHOT_ROOT": str(self.snapshots),
+            "E2E_LIVE_SLOTS_DIR": str(self.tmp / "live"),
+            "E2E_AGENT_STACK_ROOT": str(self.tmp / "agents"),
             "E2E_MAX_CONCURRENT": "0",
+            "PYTHONPATH": fake_slot_ports(self.tmp / "ports"),
         }
 
     def repository(self, files: dict[str, str]) -> tuple[Path, str]:
@@ -70,6 +100,15 @@ class PluginDirTestCase(unittest.TestCase):
         sha = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
         return repo, sha
 
+    def path_without_flock(self, *tools: str) -> str:
+        bin_dir = self.tmp / "no-flock"
+        bin_dir.mkdir()
+        for name in ("bash", "dirname", "find", "id", "mkdir", *tools):
+            tool = shutil.which(name, path=self.env["PATH"])
+            self.assertIsNotNone(tool, name)
+            (bin_dir / name).symlink_to(tool)
+        return str(bin_dir)
+
     def plugin(self, name: str, link_to: Path | None = None) -> Path:
         """A plugin directory with a lockfile, an installed package and a fixture page, linked to `link_to` as .mindroom-chat."""
         plugin = self.tmp / name
@@ -83,11 +122,58 @@ class PluginDirTestCase(unittest.TestCase):
         return plugin
 
 
+class SlotTokenTests(PluginDirTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        app, _ = self.repository({"scripts/e2e-slot.sh": "", "scripts/private-dir.sh": ""})
+        self.command = ["bash", str(app / "scripts/e2e-slot.sh"), "98", "bash", "-c", "echo ran"]
+        self.env["E2E_MAX_CONCURRENT"] = "1"
+
+    def test_missing_flock_stops_slot_without_waiting(self) -> None:
+        path = self.path_without_flock("curl", "date", "mktemp", "unlink", "python3")
+        result = subprocess.run(self.command, capture_output=True, text=True, env={**self.env, "PATH": path}, timeout=30)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        diagnostics = [line for line in result.stderr.splitlines() if line.startswith("e2e-slot 98:")]
+        self.assertEqual(len(diagnostics), 1, result.stderr)
+        self.assertIn("flock exit status 127", diagnostics[0])
+        self.assertIn("util-linux", diagnostics[0])
+        self.assertNotIn("waiting", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    @unittest.skipUnless(HAS_FLOCK, "flock is not installed")
+    def test_slot_waits_until_the_token_is_released(self) -> None:
+        token = self.snapshots / "tokens/token-1"
+        self.snapshots.mkdir(mode=0o700)
+        token.parent.mkdir()
+        with token.open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with subprocess.Popen(self.command, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as run:
+                try:
+                    self.assertTrue(select.select([run.stderr], [], [], 30)[0], "slot did not report waiting")
+                    self.assertIn(b"waiting: all 1 e2e runs", os.read(run.stderr.fileno(), 4096))
+                    self.assertIsNone(run.poll())
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+                    stdout, stderr = run.communicate(timeout=30)
+                    self.assertEqual(run.returncode, 0, stderr)
+                    self.assertEqual(stdout, b"ran\n")
+                finally:
+                    run.kill()
+                    run.wait(timeout=30)
+
+
+@unittest.skipUnless(HAS_FLOCK, "flock is not installed")
 class SlotPreviewTests(PluginDirTestCase):
     def setUp(self) -> None:
         super().setUp()
+        self.snapshots = self.tmp / "snapshots café"
+        self.env["E2E_SNAPSHOT_ROOT"] = str(self.snapshots)
         self.app, self.sha = self.repository(
-            {"scripts/e2e-slot.sh": "", "scripts/private-dir.sh": "", "e2e/docker-compose.yaml": "services: {}\n"},
+            {
+                "scripts/e2e-slot.sh": "",
+                "scripts/private-dir.sh": "",
+                "scripts/agent-stack/stack.py": "pass\n",
+                "e2e/docker-compose.yaml": "services: {}\n",
+            },
         )
         self.tree = self.snapshots / "slot-98"
         self.copies = self.tree / "e2e-plugins"
@@ -104,6 +190,10 @@ class SlotPreviewTests(PluginDirTestCase):
         )
         return result, report.read_text().splitlines() if report.exists() else []
 
+    def preview_build_dir(self, command: str) -> Path:
+        # The archived Playwright specs read --outDir as one literal token.
+        return (self.tree / command.split("--outDir ", 1)[1].split()[0]).resolve()
+
     def test_client_plugins_are_built_from_copies_into_the_runs_own_build(self) -> None:
         plugin = self.plugin("plugin", link_to=self.app)
         result, (plugins, plugin_dirs, server) = self.run_slot(MINDROOM_CLIENT_PLUGINS=str(plugin))
@@ -111,7 +201,7 @@ class SlotPreviewTests(PluginDirTestCase):
         copy = self.copies / "plugin"
         self.assertEqual((plugins, plugin_dirs), (str(copy), ""))
         build = self.snapshots / "builds/slot-98"
-        self.assertIn(f"--outDir {build}", server)
+        self.assertEqual(self.preview_build_dir(server), build)
         self.assertEqual((build / "plugins").read_text(), f"{copy}\n")
         self.assertFalse((self.snapshots / "builds" / self.sha).exists())
         # The copy has the lockfile and the installed packages, and its link to the app leads to the snapshot.
@@ -124,7 +214,7 @@ class SlotPreviewTests(PluginDirTestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(plugins, "")
         commit_build = self.snapshots / "builds" / self.sha
-        self.assertIn(f"--outDir {commit_build}", server)
+        self.assertEqual(self.preview_build_dir(server), commit_build)
         self.assertEqual((commit_build / "plugins").read_text(), "\n")
 
     def test_a_directory_in_both_variables_is_copied_once(self) -> None:
@@ -193,8 +283,21 @@ class SuiteTests(PluginDirTestCase):
         )
         self.log = self.tmp / "slot.log"
 
+    def test_missing_flock_stops_suite_before_creating_a_run(self) -> None:
+        path = self.path_without_flock("awk", "cut", "date", "git", "grep", "node", "sed", "sort")
+        # An empty slot list keeps the unfixed suite from probing ports.
+        result = subprocess.run(
+            ["bash", str(self.repo / "scripts/e2e-suite.sh"), "--slots", "", "e2e/a.spec.ts"],
+            capture_output=True, text=True, env={**self.env, "PATH": path}, timeout=30,
+        )
+        self.assertFalse(self.snapshots.exists(), result.stderr)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertRegex(result.stderr, r"\Ae2e-suite: [^\n]*flock[^\n]*util-linux\n\Z")
+
     def runs(self, *options: str, **env: str) -> list[tuple[str, bool]]:
         """The suite's slot runs, as their Playwright filter and whether they are on the production build."""
+        if not HAS_FLOCK:
+            self.skipTest("flock is not installed")
         self.log.unlink(missing_ok=True)
         result = subprocess.run(
             ["bash", str(self.repo / "scripts/e2e-suite.sh"), "--slots", "98", *options],
@@ -207,6 +310,40 @@ class SuiteTests(PluginDirTestCase):
             (line.split(" npx playwright test ")[1].split(" --reporter")[0], " --preview " in line)
             for line in self.log.read_text().splitlines()
         )
+
+    def test_relative_snapshot_root_and_resume_keep_artifacts_in_the_run_directory(self) -> None:
+        snapshot = self.tmp / "snapshot"
+        snapshot.mkdir()
+        (self.repo / "scripts/e2e-slot.sh").write_text("""#!/bin/sh
+set -eu
+[ "$2" != preflight ] || exit 0
+printf '%s\\n' "$*" >> "$SLOT_LOG"
+cd "$SLOT_CHECKOUT"
+while [ "$1" != --output ]; do shift; done
+mkdir -p "$(dirname "$PLAYWRIGHT_JSON_OUTPUT_FILE")" "$2"
+printf '%s\\n' '{"suites":[{"specs":[{"tests":[{"status":"expected","results":[{"status":"passed","duration":0}]}]}]}]}' > "$PLAYWRIGHT_JSON_OUTPUT_FILE"
+printf '%s\\n' "$E2E_SNAPSHOT_ROOT" > "$2/artifact"
+""")
+        for resume in (False, True):
+            with self.subTest(resume=resume):
+                root = self.repo / ("resume artifacts" if resume else "fresh artifacts")
+                env = {"E2E_SNAPSHOT_ROOT": str(root) if resume else root.name, "SLOT_CHECKOUT": str(snapshot)}
+                self.assertEqual(self.runs("e2e/a.spec.ts", **env), [("e2e/a.spec.ts", True)])
+                run, = root.glob("suite-*")
+                names = ["a.spec.ts"]
+                if resume:
+                    # Model an interruption after only the first spec finished.
+                    with (run / "specs.txt").open("a") as specs:
+                        specs.write("e2e/b.spec.ts\n")
+                    self.assertEqual(self.runs("--resume", str(run.relative_to(self.repo)), **env), [("e2e/b.spec.ts", True)])
+                    names.append("b.spec.ts")
+                self.assertEqual(
+                    [line.split("\t")[:3] for line in (run / "results.tsv").read_text().splitlines()[1:]],
+                    [[name, "1", "0"] for name in names],
+                )
+                for name in names:
+                    self.assertTrue((run / "json" / f"{name}.json").is_file())
+                    self.assertEqual((run / "output" / name / "artifact").read_text().strip(), str(root))
 
     def test_the_suite_runs_the_plugin_directories_specs_in_their_projects_on_the_production_build(self) -> None:
         # A name with characters that mean something to sed and to regular expressions.

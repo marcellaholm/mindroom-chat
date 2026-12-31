@@ -11,7 +11,7 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MsgType, RelationType, type MatrixEvent } from 'matrix-js-sdk';
-import { Box, Icon, Icons, Spinner, Text as FText, config } from 'folds';
+import { Box, Icon, Spinner, Text as FText, config } from 'folds';
 import type { ChildNode } from 'domhandler';
 import { domToReact, type HTMLReactParserOptions } from 'html-react-parser';
 import { isEventId } from '../../lib/matrixIds';
@@ -53,7 +53,7 @@ import { PasteAttachmentContent } from './PasteAttachmentContent';
 import { ThinkingPlaceholder } from '../agent-run/ThinkingPlaceholder';
 import { ReplyReasoning } from '../agent-run/Reasoning';
 import { FinishedWorkFold } from '../agent-run/FinishedWorkFold';
-import { RestartSeam, RunErrorCard } from '../agent-run/RunErrorCard';
+import { ReplyRestartSeam, RunErrorCard } from '../agent-run/RunErrorCard';
 import { stripTrailingRunErrorText } from '../agent-run/runErrorHtml';
 import { prepareAgentReplyDom } from '../agent-run/replyDom';
 import { firstCanvasSlotIndex, getReplySlot, parseRenderedHtml } from '../agent-run/replyDomNodes';
@@ -105,6 +105,7 @@ import { readCallTranscript } from '../../matrix/protocol/callTranscript';
 import { CallTranscriptCard } from './CallTranscriptCard';
 import { readInteractiveQuestion } from '../../matrix/protocol/interactiveQuestion';
 import { QuestionCard } from '../question/QuestionCard';
+import { CanvasIcon } from '../../ui/CanvasIcon';
 import { ownDirectionLine } from '../../ui/directional';
 import { matchesEnum } from '../../lib/matchesEnum';
 
@@ -244,7 +245,7 @@ function AgentRenderBody({
               );
           } else if (slot) {
             return slot.kind === 'restartSeam' ? (
-              <RestartSeam count={slot.count} />
+              <ReplyRestartSeam count={slot.count} />
             ) : (
               (renderQuestionCard?.(true) ?? null)
             );
@@ -433,10 +434,9 @@ function AgentReplyBody({
       (chronological ? projectChronologicalMessageDom(plan.nodes, mentionBody) : plan.nodes),
     [plan, chronological, mentionBody]
   );
-  const compactionsForFold =
-    !foldCompactions || question
-      ? undefined
-      : (renderableContent[LIVE_COMPACTIONS_KEY] ?? renderableContent[COMPACTIONS_CONTENT_KEY]);
+  const compactionsForFold = foldCompactions
+    ? (renderableContent[LIVE_COMPACTIONS_KEY] ?? renderableContent[COMPACTIONS_CONTENT_KEY])
+    : undefined;
   const fold = useMemo(() => {
     if (!shouldFold || !displayDom || plan?.bodyEmpty) return undefined;
     const compactions = readReplyCompactions(compactionsForFold);
@@ -551,6 +551,14 @@ function AgentTextMessage({
     hydrate: options.hydrateLongText ?? true,
     readCachedOnly: options.passive,
   });
+  const toolMessage = useContext(ToolCallMessageContext);
+  const bodyMessage = useMemo(
+    () =>
+      toolMessage && !resolved.isCompleteContent
+        ? { ...toolMessage, partialContent: true }
+        : toolMessage,
+    [toolMessage, resolved.isCompleteContent]
+  );
   const trackInteraction = fromMindroomAgent && !options.passive && !options.highlightRegex;
   const readyToFoldCompactions =
     trackInteraction && resolved.canFold && isFinishedAgentReply(outerContent);
@@ -730,7 +738,7 @@ function AgentTextMessage({
     replacement?.rel_type === RelationType.Replace && replacement.event_id === targetEventId
       ? targetEventId
       : sourceEventId;
-  return callTranscript ? (
+  const reply = callTranscript ? (
     <CallTranscriptCard
       transcript={callTranscript}
       sender={mEvent?.getSender()}
@@ -744,6 +752,7 @@ function AgentTextMessage({
   ) : (
     textElement
   );
+  return <ToolCallMessageContext value={bodyMessage}>{reply}</ToolCallMessageContext>;
 }
 
 export const renderAgentMessageContent = (
@@ -885,7 +894,7 @@ export const renderAgentMessageContent = (
             canvasTitle
               ? () => (
                   <Box as="span" alignItems="Center" gap="200" data-canvas-notice-title>
-                    <Icon size="100" src={Icons.Category} />
+                    <Icon size="100" src={CanvasIcon} />
                     <span {...ownDirectionLine}>{canvasTitle}</span>
                   </Box>
                 )

@@ -24,13 +24,13 @@ The dev server answers `/config.json` with `config/mindroom.json`, so the sign-i
 
 ## Checks
 
-| Command             | What it does                                                                                                                                                                                                                                                                  |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `just check`        | The full local check (CI, `.github/workflows/ci.yml`, runs `typecheck`, `strict`, `lint`, `test`, `license-check`, the production build with the `bundle-report` budget and an e2e smoke test run): `typecheck`, `strict`, `lint`, `test`, `script-tests` and `license-check` |
-| `just typecheck`    | `tsc` over the app sources without tests, with the flags of `config/tsconfig.strict.json`; must report 0 errors                                                                                                                                                               |
-| `just strict`       | `tsc` with `config/tsconfig.strict.json` over everything, tests and `e2e/` included; must report 0 errors                                                                                                                                                                     |
-| `just lint`         | ESLint, with type-aware rules for TypeScript                                                                                                                                                                                                                                  |
-| `just test [files]` | Vitest unit tests (next to the code as `*.test.ts(x)`; DOM tests opt in with `// @vitest-environment jsdom`)                                                                                                                                                                  |
+| Command             | What it does                                                                                                                                                                                                                                                              |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `just check`        | Run the local `typecheck`, `strict`, `lint`, `test`, `script-tests` and `license-check` recipes; see [CI](../.github/workflows/ci.yml) for its jobs, including the [bundle size checks](perf-and-testing.md#bundle-size-and-other-perf-tools) and end-to-end smoke specs. |
+| `just typecheck`    | `tsc` over the app sources without tests, with the flags of `config/tsconfig.strict.json`; must report 0 errors                                                                                                                                                           |
+| `just strict`       | `tsc` with `config/tsconfig.strict.json` over everything, tests and `e2e/` included; must report 0 errors                                                                                                                                                                 |
+| `just lint`         | ESLint, with type-aware rules for TypeScript                                                                                                                                                                                                                              |
+| `just test [files]` | Vitest unit tests (next to the code as `*.test.ts(x)`; DOM tests opt in with `// @vitest-environment jsdom`)                                                                                                                                                              |
 
 ## A client plugin in its own repository
 
@@ -80,14 +80,18 @@ just e2e e2e/account/password-login.spec.ts   # starts the dev server on port 42
 just hs-down
 ```
 
-Several runs can share a machine through slots. Slot `n` has its own homeserver on port 28100+n and its own app port 4300+n. Slot 0 is the `just hs-up` homeserver (ports 28008 and 4200), so `--snapshot` or `down` on slot 0 deletes that homeserver's data:
+Several runs can share a machine through slots.
+Slot `n` has its own homeserver on port 28100+n and its own app port 4300+n.
+Slot 0 uses the `just hs-up` homeserver (port 28008) and the default app port (4200).
+Fresh runs (`--fresh`, `--snapshot`, or `--preview`) refuse busy ports and active homeserver projects, including on slot 0.
+A working-tree run without `--fresh` leaves its homeserver up, so stop it explicitly before running a snapshot on the same slot:
 
 ```bash
 just e2e-slot 3 npx playwright test e2e/account/password-login.spec.ts             # dev server on the working tree
+just e2e-slot 3 down                                                            # stop the homeserver left by the previous run
 just e2e-slot 3 --snapshot npx playwright test e2e/account/password-login.spec.ts  # dev server on a clean copy of HEAD
 just e2e-slot 3 --preview npx playwright test e2e/account/password-login.spec.ts   # production build of HEAD
 just e2e-slot 3 --rtc --preview npx playwright test e2e/calls/calls.spec.ts  # with the slot's call service
-just e2e-slot 3 down                                                        # stop the slot, delete its data
 ```
 
 - `--snapshot[=<rev>]` copies a commit (default `HEAD`) to `$E2E_SNAPSHOT_ROOT/slot-<n>` and runs the command there with an empty homeserver, so uncommitted edits never reach the run. `--preview` also builds that commit and serves it with `vite preview`; with `E2E_PLUGIN_DIRS` or `MINDROOM_CLIENT_PLUGINS`, it copies their directories into the snapshot, names the copies in both variables and makes a build of the run's own. Specs that import `/src/` modules need the dev server (`--snapshot` without `--preview`).
@@ -140,7 +144,11 @@ The [Agent Contract workflow](../.github/workflows/agent-contract.yml) compares 
   For source development, pair an unpackaged Chat build with the matching MindRoom checkout. Point `MINDROOM_DESKTOP_HELPER_BIN` at an executable wrapper that forwards the supplied arguments, for example `exec /absolute/path/to/mindroom/.venv/bin/python -m mindroom.desktop.native_entry "$@"` in a shell script. Use a disposable profile and a backend environment with the desktop-helper dependencies. Chat defaults the override's config, storage and helper home to `desktop-bridge-test/` under its user data directory. Packaged builds ignore this override. The `MINDROOM_DESKTOP_TEST=1` mode deliberately disables native capture and overlays; `electron/main/primaryServices.copilot.test.ts` exercises both routes with synthetic child processes and no OS permissions.
 
 - **Desktop (Electron)** (`electron/`, macOS and Linux): `npm run build:desktop` (or `just build-desktop`) builds the bundled web app via `npm run build:ios` and compiles `electron/main/index.ts` and `electron/preload.ts` into `build/electron/` with esbuild. Run `npm run build:desktop` first; `npm run desktop` (`just desktop`) launches the prebuilt shell against `dist/` without recompiling, serving the bundle on `capacitor://localhost` with a hidden title bar on macOS, a native window frame with an auto-hiding menu bar on Linux, navigation/popup guards and persistent storage. `just e2e-desktop` (`npm run e2e:desktop`) runs the Playwright Electron specs (`playwright.electron.config.ts`, `e2e/electron/`); unfiltered runs include `@homeserver` specs that require a running homeserver (`E2E_HOMESERVER_URL`, default `http://127.0.0.1:28008`) plus `E2E_LAN_HOMESERVER_URL` (`e2e/electron/shell.spec.ts`), so pass `--grep-invert @homeserver` (`just e2e-desktop --grep-invert @homeserver` or `npm run e2e:desktop -- --grep-invert @homeserver`) to run without them.
-- **Android**: `npm run build:android` builds with the bundled client plugins (`scripts/build.sh`) and merges `config/mindroom.ios.json` into `dist/config.json`, then `npx cap sync android`, then build `android/` with Android Studio or Gradle. For push, see [Push notifications (Android app)](configuration.md#push-notifications-android-app).
+- **Android**:
+  Use JDK 21 for Gradle and install Android SDK Platform-Tools, Android SDK Platform 37.0 (`platforms;android-37.0`), and Android SDK Build Tools 37.0.0 (`build-tools;37.0.0`) in Android Studio's SDK Manager.
+  Run `npm run build:android` to build with the bundled client plugins (`scripts/build.sh`) and merge `config/mindroom.ios.json` into `dist/config.json`.
+  Run `npx cap sync android`, then build `android/` with Android Studio or Gradle.
+  For push, see [Push notifications (Android app)](configuration.md#push-notifications-android-app).
 
 [`ios-release.md`](ios-release.md) covers releases and the App Store app.
 

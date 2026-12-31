@@ -79,15 +79,11 @@ const clientWith = (rooms: Room[] = [], deviceId = DEVICE) => {
   return { mx, sendStateEvent };
 };
 
-const activeCall = (
-  state: Partial<Omit<CallState, 'phase'>>,
-  meta: Partial<ActiveCall> = {}
-): ActiveCall => ({
+const activeCall = (state: Partial<CallState>, meta: Partial<ActiveCall> = {}): ActiveCall => ({
   kind: 'room',
   ...meta,
   call: {
     room: { roomId: '!call:calls.test' },
-    stopped: false,
     getResumeInputs: () => ({
       microphone: state.microphone ?? true,
       camera: state.camera ?? false,
@@ -151,6 +147,13 @@ describe('resuming a call after a reload', () => {
     expect(takeCallResume(clientWith([], 'OTHERDEVICE').mx, 1_000)).toBeUndefined();
   });
 
+  it('remembers nothing for a call that already ended or failed', () => {
+    const { mx } = clientWith();
+    rememberCallForResume(mx, activeCall({ phase: 'ended' }), 1_000);
+    rememberCallForResume(mx, activeCall({ phase: 'failed' }), 1_000);
+    expect(takeCallResume(mx, 1_000)).toBeUndefined();
+  });
+
   it('ignores a record it cannot read', () => {
     sessionStorage.setItem('mindroom.call.resume', '{not json');
     expect(takeCallResume(clientWith().mx, 1_000)).toBeUndefined();
@@ -180,7 +183,7 @@ describe('withdrawLeftoverMemberships', () => {
     vi.unstubAllGlobals();
   });
 
-  it("withdraws only this device's primary and companion screen memberships, in joined rooms other than the resumed one", async () => {
+  it("withdraws only this device's memberships and keeps both the remembered and currently owned rooms", async () => {
     const myScreen = {
       sender: ME,
       stateKey: `_${ME}_${DEVICE}-screen_m.call`,
@@ -194,9 +197,13 @@ describe('withdrawLeftoverMemberships', () => {
     const { mx, sendStateEvent } = clientWith([
       roomWithCallState('!a', [mine, myScreen, otherDevice, otherScreen, someoneElse]),
       roomWithCallState('!resumed', [mine, myScreen]),
+      roomWithCallState('!owned', [mine, myScreen]),
       roomWithCallState('!left', [mine, myScreen], 'leave'),
     ]);
-    await withdrawLeftoverMemberships(mx, '!resumed');
+    const current: { roomId?: string } = {};
+    const sweep = withdrawLeftoverMemberships(mx, () => current.roomId, '!resumed');
+    current.roomId = '!owned';
+    await sweep;
     expect(sendStateEvent.mock.calls).toEqual([
       ['!a', CALL_MEMBER, {}, mine.stateKey],
       ['!a', CALL_MEMBER, {}, myScreen.stateKey],

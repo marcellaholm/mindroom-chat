@@ -362,6 +362,8 @@ export class RoomCall {
   /** Wake the steps that wait until the page shows (`shown`). */
   private readonly shownWaiters = new Set<() => void>();
 
+  private withdrawingLeftover = false;
+
   /** Ends the wait for a leftover membership to go (`withdrawLeftover`); the teardown runs it. */
   private endLeftoverWait?: () => void;
 
@@ -1081,6 +1083,11 @@ export class RoomCall {
     return this.leaving !== undefined || this.state.phase === 'failed';
   }
 
+  /** This call handles its own membership or is withdrawing one from an earlier page. */
+  get ownsMembership(): boolean {
+    return this.withdrawingLeftover || this.ownMembership !== undefined || this.hasConnected;
+  }
+
   /**
    * Gives the call up with the problem the panel shows, and lets go of everything it holds. The
    * first problem stays: a connection that dropped while connecting also fails the connect.
@@ -1106,24 +1113,29 @@ export class RoomCall {
         (membership) => membership.userId === userId && membership.deviceId === deviceId
       );
     if (!listed()) return true;
-    if (!rejoin) await withdrawOwnMemberships(this.mx, [this.room]);
-    const timeout = rejoin ? rejoin.deadline - Date.now() : LEFTOVER_TIMEOUT_MS;
-    await new Promise<void>((resolve) => {
-      let timer = 0;
-      const check = () => {
-        if (!listed()) this.endLeftoverWait?.();
-      };
-      this.endLeftoverWait = () => {
-        window.clearTimeout(timer);
-        this.session.off(MatrixRTCSessionEvent.MembershipsChanged, check);
-        this.endLeftoverWait = undefined;
-        resolve();
-      };
-      timer = window.setTimeout(this.endLeftoverWait, timeout);
-      this.session.on(MatrixRTCSessionEvent.MembershipsChanged, check);
-      check();
-    });
-    return !listed();
+    this.withdrawingLeftover = true;
+    try {
+      if (!rejoin) await withdrawOwnMemberships(this.mx, [this.room]);
+      const timeout = rejoin ? rejoin.deadline - Date.now() : LEFTOVER_TIMEOUT_MS;
+      await new Promise<void>((resolve) => {
+        let timer = 0;
+        const check = () => {
+          if (!listed()) this.endLeftoverWait?.();
+        };
+        this.endLeftoverWait = () => {
+          window.clearTimeout(timer);
+          this.session.off(MatrixRTCSessionEvent.MembershipsChanged, check);
+          this.endLeftoverWait = undefined;
+          resolve();
+        };
+        timer = window.setTimeout(this.endLeftoverWait, timeout);
+        this.session.on(MatrixRTCSessionEvent.MembershipsChanged, check);
+        check();
+      });
+      return !listed();
+    } finally {
+      this.withdrawingLeftover = false;
+    }
   }
 
   /** A grant for the call service: the one asked for while preparing, or a new one. */

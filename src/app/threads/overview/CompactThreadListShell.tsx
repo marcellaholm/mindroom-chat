@@ -33,11 +33,8 @@ import { CompactRoomColumnsBody } from './CompactRoomColumnsBody';
 import { CompactRoomVerticalBody } from './CompactRoomVerticalBody';
 import * as css from './CompactRoomView.css';
 import { holdCompactRowOrder, sectionRowKey, step } from './compactShownOrder';
-import {
-  CompactThreadActionsMenu,
-  type ThreadActionsMenuState,
-  useThreadActionsMenu,
-} from './CompactThreadActionsMenu';
+import { type ThreadActionsMenuState, useThreadActionsMenu } from './useThreadActionsMenu';
+import { LazyThreadActionsMenu } from '../LazyThreadActionsMenu';
 import {
   COMPACT_THREAD_SECTION_ORDER,
   type CompactThreadSection,
@@ -105,6 +102,8 @@ type CompactThreadListShellProps = {
   getRecord: (id: string) => ThreadRecord | undefined;
   getActivityTs: (id: string) => number | undefined;
   hasCard?: (id: string) => boolean;
+  /** A place to hold for a card the list has not measured, or undefined to measure it first. */
+  estimateCardHeight?: number;
   renderCard: (
     id: string,
     ref: RefObject<HTMLDivElement | null>,
@@ -488,6 +487,7 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
           passive={passive}
           indexPending={loading}
           deferRestore={deferArrivals === true}
+          estimateCardHeight={props.estimateCardHeight}
           onViewport={props.onViewport}
           groupDescriptors={groupDescriptors}
           folded={folded}
@@ -518,14 +518,15 @@ export function CompactThreadListShell(props: CompactThreadListShellProps) {
         disabled={passive}
       />
       {menu && menuTarget && menuKey !== undefined && (
-        <CompactThreadActionsMenu
+        <LazyThreadActionsMenu
           key={`${menuKey}:${menu.initialDialog ?? ''}`}
           room={menuTarget}
           rootId={menu.rootId}
-          crossRoom={variant === 'page'}
+          ownPower={!singleRoom}
           threadRecord={menuRecord}
           summaryText={getMenuSummaryText(menu, singleRoom, menuRecord)}
           anchor={menu.anchor}
+          opener={menu.trigger}
           initialDialog={menu.initialDialog}
           onClose={(nextIgnored) => closeMenu(menu, menuKey, nextIgnored)}
           onOpenThread={() => {

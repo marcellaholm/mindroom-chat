@@ -5,7 +5,7 @@ import { Icon, Icons, Text } from 'folds';
 import { IconFold } from '@tabler/icons-react';
 import Linkify from 'linkify-react';
 import type { Opts as LinkifyOpts } from 'linkifyjs';
-import { EventType, MsgType, type MatrixClient, type MatrixEvent, type Room } from 'matrix-js-sdk';
+import { MsgType, type MatrixClient, type MatrixEvent, type Room } from 'matrix-js-sdk';
 import {
   RUN_ERROR_ACTION_KEY,
   type AiRunErrorAction,
@@ -13,15 +13,22 @@ import {
   type AiRunInfo,
 } from '../../matrix/protocol/aiRun';
 import { useOptionalMatrixClient } from '../../matrix/hooks/useMatrixClient';
-import { getMxIdLocalPart } from '../../matrix/matrix';
-import { getMemberRawDisplayName } from '../../matrix/room';
-import { discardFailedLocalEcho } from '../../matrix/protocol/pendingLocalEcho';
 import { getMessageRelation } from '../../matrix/send/composeMessageRelation';
-import { sanitizeText } from '../../rich-text/sanitize';
 import { ownDirectionLine } from '../../ui/directional';
 import { KitButton } from '../../ui/kit/Button';
+import {
+  buildTargetedAgentMessage,
+  canSendRoomMessage,
+  sendMatrixMessageOrDiscardEcho,
+} from '../targetedAgentMessage';
+import { useToolCallsShown } from '../toolCallVisibility';
 import { formatRunErrorCode } from './aiRunDisplay';
 import { RunErrorReceiptsContext, runErrorReceiptKey } from './runErrorReceipts';
+import {
+  ReasoningSegmentsContext,
+  ToolCallMessageContext,
+  ToolCallsFoldContext,
+} from './toolCallStatus';
 import * as css from './RunErrorCard.css';
 
 export type RunErrorTone = 'warning' | 'danger';
@@ -116,45 +123,24 @@ const sendRunErrorAction = async (
   agentUserId: string | undefined
 ): Promise<void> => {
   const relation = getMessageRelation(undefined, undefined, threadId);
-  let content: Record<string, unknown>;
-
-  if (action === 'compact') {
-    content = {
-      msgtype: MsgType.Text,
-      body: '/compact',
-      ...(relation ? { 'm.relates_to': relation } : {}),
-    };
-  } else {
-    if (!agentUserId) {
-      throw new Error('Cannot mention agent without a sender user ID.');
-    }
-    const prompt = ACTION_PROMPTS[action];
-    const agentName =
-      getMemberRawDisplayName(room, agentUserId) ?? getMxIdLocalPart(agentUserId) ?? agentUserId;
-    content = {
-      msgtype: MsgType.Text,
-      body: `${agentUserId} ${prompt}`,
-      format: 'org.matrix.custom.html',
-      formatted_body: `<a href="https://matrix.to/#/${encodeURIComponent(
-        agentUserId
-      )}">${sanitizeText(agentName)}</a> ${prompt}`,
-      'm.mentions': { user_ids: [agentUserId] },
-      ...(relation ? { 'm.relates_to': relation } : {}),
-    };
+  if (action !== 'compact' && !agentUserId) {
+    throw new Error('Cannot mention agent without a sender user ID.');
   }
-
-  content[RUN_ERROR_ACTION_KEY] = {
+  const content =
+    action === 'compact'
+      ? {
+          msgtype: MsgType.Text as const,
+          body: '/compact',
+          ...(relation ? { 'm.relates_to': relation } : {}),
+        }
+      : buildTargetedAgentMessage(room, agentUserId!, ACTION_PROMPTS[action], { threadId });
+  const recovery = {
     action,
     source_event_id: sourceEventId,
     ...(runId === undefined ? {} : { run_id: runId }),
   };
-  const txnId = mx.makeTxnId();
-  try {
-    await mx.sendMessage(room.roomId, threadId ?? null, content as never, txnId);
-  } catch (sendError) {
-    discardFailedLocalEcho(mx, room.getEventForTxnId(txnId));
-    throw sendError;
-  }
+  const recoveryContent = { ...content, [RUN_ERROR_ACTION_KEY]: recovery };
+  await sendMatrixMessageOrDiscardEcho(mx, room, recoveryContent);
 };
 
 type TechRow = readonly [label: string, value: string];
@@ -257,8 +243,7 @@ export function RunErrorCard({
     !!room &&
     !!viewerId &&
     !!sourceEventId?.startsWith('$') &&
-    room.getMyMembership() === 'join' &&
-    room.currentState.maySendEvent(EventType.RoomMessage, viewerId) &&
+    canSendRoomMessage(room, viewerId) &&
     (error.action === 'compact' || !!senderId);
 
   const modelId = aiRun?.modelId;
@@ -420,15 +405,74 @@ export function RunErrorCard({
   );
 }
 
+// A hidden follower is still a source; other hidden nodes and whitespace are transparent.
+const restartSiblingCount = (node: Node): number => {
+  const count = node instanceof Element ? Number(node.getAttribute('data-restart-seam-source')) : 0;
+  if (Number.isSafeInteger(count) && count > 0) return count;
+  if (
+    (node instanceof HTMLElement && node.hidden === true) ||
+    node.nodeType === Node.COMMENT_NODE ||
+    (node.nodeType === Node.TEXT_NODE && !node.textContent?.trim())
+  )
+    return 0;
+  return -1;
+};
+
+function groupedRestartCount(node: HTMLDivElement, count: number): number {
+  for (let prev = node.previousSibling; prev; prev = prev.previousSibling) {
+    const source = restartSiblingCount(prev);
+    if (source > 0) return 0;
+    if (source < 0) break;
+  }
+  let total = count;
+  for (let next = node.nextSibling; next; next = next.nextSibling) {
+    const source = restartSiblingCount(next);
+    if (source < 0) break;
+    total += source;
+  }
+  return total;
+}
+
+export function ReplyRestartSeam({ count }: { count: number }) {
+  const message = useContext(ToolCallMessageContext);
+  // Settings, the cog and reasoning can update siblings without re-rendering the memoized body.
+  useToolCallsShown(message?.roomId, message?.threadId);
+  useContext(ToolCallsFoldContext);
+  useContext(ReasoningSegmentsContext);
+  const ref = useRef<HTMLDivElement>(null);
+  const [grouped, setGrouped] = useState<number>();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- Read committed siblings after every render; update only if the projection changed.
+  useLayoutEffect(() => {
+    if (!ref.current) return;
+    const total = groupedRestartCount(ref.current, count);
+    const next = total === count ? undefined : total;
+    if (next !== grouped) setGrouped(next);
+  });
+  return <RestartSeam count={count} group={{ count: grouped ?? count, ref }} />;
+}
+
 /** Quiet horizontal seam replacing repeated or standalone service-restart interruption lines. */
-export function RestartSeam({ count }: { count: number }) {
+export function RestartSeam({
+  count,
+  group,
+}: {
+  count: number;
+  group?: { count: number; ref: { current: HTMLDivElement | null } };
+}) {
   const { t } = useTranslation();
+  const sourceProps = {
+    ref: group?.ref,
+    'data-restart-seam-source': group ? count : undefined,
+    'data-find-ignore': 'true',
+  };
+  const visibleCount = group?.count ?? count;
+  if (group?.count === 0) return <div {...sourceProps} hidden />;
   const label =
-    count > 1
-      ? t('mindroomUi.messages.runError.restartSeamRepeated', { times: count })
+    visibleCount > 1
+      ? t('mindroomUi.messages.runError.restartSeamRepeated', { times: visibleCount })
       : t('mindroomUi.messages.runError.restartSeam');
   return (
-    <div className={css.RestartSeam} data-restart-seam={count} data-find-ignore="true">
+    <div {...sourceProps} className={css.RestartSeam} data-restart-seam={visibleCount}>
       <span className={css.RestartRuleStart} aria-hidden />
       <span className={css.RestartLabel}>{label}</span>
       <span className={css.RestartRuleEnd} aria-hidden />
